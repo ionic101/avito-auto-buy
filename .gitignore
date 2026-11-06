@@ -1,0 +1,27 @@
+# dependencies
+node_modules/
+frontend/node_modules/
+
+# build output
+frontend/dist/
+
+# browser profile with the logged-in Avito session
+chrome_data/
+
+# runtime state and secrets
+avito_session.json
+settings.json
+tasks.json
+cookies.txt
+sms.txt
+.env
+*.log
+
+# local artefacts
+shots/
+tmp_*
+*.local
+
+# os
+.DS_Store
+Thumbs.db
