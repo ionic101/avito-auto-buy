@@ -2,19 +2,17 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   Search,
   X,
-  MapPin,
   MapPinOff,
   Check,
   Navigation,
   Clock,
-  Truck,
-  ShieldCheck,
-  ChevronRight
+  ShieldCheck
 } from 'lucide-react';
 
 import { PROVIDER_COLORS, PROVIDER_NAMES } from './providers';
+import { fetchPvzPoints, fetchPvzInfo, geocode } from './api';
 
-export default function PvzYandexMapModal({ initialAddress, onSelectPvz, onClose }) {
+export default function PvzYandexMapModal({ initialAddress, initialPickupPoint, onSelectPvz, onClose }) {
   const mapContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
   const clustererRef = useRef(null);
@@ -24,14 +22,15 @@ export default function PvzYandexMapModal({ initialAddress, onSelectPvz, onClose
   const pointsRef = useRef([]);
   const lastDotClickRef = useRef(0);
   const handlePointClickRef = useRef(null);
+  const initialTargetRef = useRef(null);
+  const initialAutoSelectedRef = useRef(false);
   const HIT_RADIUS = 16;
-
   const [searchQuery, setSearchQuery] = useState('');
   const [suggestions, setSuggestions] = useState([]);
   const [activeFilter, setActiveFilter] = useState('all');
   const [points, setPoints] = useState([]);
   const [selectedPoint, setSelectedPoint] = useState(null);
-  const [loadingPoints, setLoadingPoints] = useState(false);
+
   const [loadMessage, setLoadMessage] = useState('');
   const [mapReady, setMapReady] = useState(false);
   const [pointInfo, setPointInfo] = useState({});
@@ -40,26 +39,80 @@ export default function PvzYandexMapModal({ initialAddress, onSelectPvz, onClose
   useEffect(() => {
     let isCancelled = false;
 
+    async function resolveInitialViewport() {
+      const MOSCOW_CENTER = [55.751244, 37.618423];
+      const savedLat = initialPickupPoint?.lat;
+      const savedLon = initialPickupPoint?.lon;
+      if (
+        typeof savedLat === 'number' &&
+        typeof savedLon === 'number' &&
+        Number.isFinite(savedLat) &&
+        Number.isFinite(savedLon)
+      ) {
+        return { center: [savedLat, savedLon], zoom: 16, hasSavedPvz: true };
+      }
+
+      const term = (initialPickupPoint?.terminalNumber || '').trim();
+      const prov = (initialPickupPoint?.provider || '').trim();
+      if (term && prov) {
+        try {
+          const serviceId = `${term}:${prov}`;
+          const infoMap = await fetchPvzInfo([serviceId]);
+          const info = infoMap?.[serviceId];
+          if (
+            info &&
+            typeof info.lat === 'number' &&
+            typeof info.lon === 'number' &&
+            Number.isFinite(info.lat) &&
+            Number.isFinite(info.lon)
+          ) {
+            return { center: [info.lat, info.lon], zoom: 16, hasSavedPvz: true };
+          }
+        } catch {}
+      }
+
+      const addr = (initialPickupPoint?.address || initialAddress || '').trim();
+      if (addr) {
+        try {
+          const results = await geocode(addr);
+          if (results && results.length > 0) {
+            return { center: [results[0].lat, results[0].lon], zoom: 16, hasSavedPvz: true };
+          }
+        } catch {}
+      }
+
+      return { center: MOSCOW_CENTER, zoom: 14, hasSavedPvz: false };
+    }
+
     function initMap() {
       if (!window.ymaps || !mapContainerRef.current) return;
 
-      window.ymaps.ready(() => {
+      window.ymaps.ready(async () => {
+        const initialViewport = await resolveInitialViewport();
         if (isCancelled || !mapContainerRef.current) return;
 
         // Clean any existing map instance
         if (mapInstanceRef.current) {
           try {
             mapInstanceRef.current.destroy();
-          } catch (e) {}
+          } catch {}
         }
 
-        const centerCoords = [55.751244, 37.618423]; // Москва — нейтральный центр, пока адрес ПВЗ не известен
+        const centerCoords = initialViewport.center;
+        initialTargetRef.current = initialViewport.hasSavedPvz
+          ? {
+              lat: centerCoords[0],
+              lon: centerCoords[1],
+              terminalNumber: (initialPickupPoint?.terminalNumber || '').trim(),
+              provider: (initialPickupPoint?.provider || '').trim()
+            }
+          : null;
 
         const map = new window.ymaps.Map(
           mapContainerRef.current,
           {
             center: centerCoords,
-            zoom: 14,
+            zoom: initialViewport.zoom,
             controls: ['zoomControl', 'geolocationControl', 'typeSelector']
           },
           {
@@ -67,7 +120,6 @@ export default function PvzYandexMapModal({ initialAddress, onSelectPvz, onClose
           }
         );
         mapInstanceRef.current = map;
-
         // Clusters: neighbouring points collapse into one dot, split into coloured segments by
         // provider and labelled with the number of points inside.
         const ClusterLayout = window.ymaps.templateLayoutFactory.createClass(
@@ -175,46 +227,38 @@ export default function PvzYandexMapModal({ initialAddress, onSelectPvz, onClose
         });
 
         setMapReady(true);
-        loadPoints(centerCoords[0], centerCoords[1], 0.04, 0.06);
-
-        if (initialAddress) {
-          fetch(`/api/geocode?q=${encodeURIComponent(initialAddress)}`)
-            .then((r) => r.json())
-            .then((data) => {
-              if (data.results && data.results.length > 0) {
-                const item = data.results[0];
-                map.setCenter([item.lat, item.lon], 14, { duration: 600 });
-                loadPoints(item.lat, item.lon);
-              }
-            })
-            .catch(() => {});
-        }
+        const initSpanLat = initialViewport.hasSavedPvz ? 0.015 : 0.04;
+        const initSpanLon = initialViewport.hasSavedPvz ? 0.025 : 0.06;
+        loadPoints(centerCoords[0], centerCoords[1], initSpanLat, initSpanLon);
       });
     }
 
+    let scriptEl = null;
     if (window.ymaps) {
       initMap();
     } else {
-      const script = document.createElement('script');
-      script.src = 'https://api-maps.yandex.ru/2.1/?lang=ru_RU';
-      script.type = 'text/javascript';
-      script.onload = () => initMap();
-      document.head.appendChild(script);
+      scriptEl = document.querySelector('script[src*="api-maps.yandex.ru"]');
+      if (!scriptEl) {
+        scriptEl = document.createElement('script');
+        scriptEl.src = 'https://api-maps.yandex.ru/2.1/?lang=ru_RU';
+        scriptEl.type = 'text/javascript';
+        document.head.appendChild(scriptEl);
+      }
+      scriptEl.addEventListener('load', initMap);
     }
-
     return () => {
+      if (scriptEl) scriptEl.removeEventListener('load', initMap);
       isCancelled = true;
       if (mapInstanceRef.current) {
         try {
           mapInstanceRef.current.destroy();
-        } catch (e) {}
+        } catch {}
       }
     };
   }, []);
 
   async function loadPoints(lat, lon, sLat, sLon, attempt = 0) {
     const requestId = ++requestIdRef.current;
-    setLoadingPoints(true);
     try {
       let spanL = sLat;
       let spanLn = sLon;
@@ -225,10 +269,7 @@ export default function PvzYandexMapModal({ initialAddress, onSelectPvz, onClose
           spanLn = Math.abs(b[1][1] - b[0][1]);
         }
       }
-      const url = `/api/pvz-points?lat=${lat}&lon=${lon}&spanLat=${spanL || 0.04}&spanLon=${spanLn || 0.06}`;
-      const res = await fetch(url);
-      const data = await res.json();
-
+      const loaded = await fetchPvzPoints(lat, lon, spanL || 0.04, spanLn || 0.06);
       // A later viewport request has already been issued — drop this outdated answer.
       if (requestId !== requestIdRef.current) return;
 
@@ -236,41 +277,63 @@ export default function PvzYandexMapModal({ initialAddress, onSelectPvz, onClose
       const nearSameArea =
         Math.abs(lat - previous.lat) < 0.0015 && Math.abs(lon - previous.lon) < 0.0015 && previous.count > 0;
       // Avito occasionally answers an empty list for an area it filled a moment ago; retry once.
-      if ((data.points || []).length === 0 && !data.message && nearSameArea && attempt === 0) {
+      if ((loaded || []).length === 0 && nearSameArea && attempt === 0) {
         await new Promise((resolve) => setTimeout(resolve, 400));
         return loadPoints(lat, lon, sLat, sLon, 1);
       }
       if (requestId !== requestIdRef.current) return;
 
-      setLoadMessage(data.message || '');
-      if (data.points) {
-        lastLoadRef.current = { lat, lon, sLat: spanL || 0.04, sLon: spanLn || 0.06, count: data.points.length };
-        setPoints(data.points);
+      setLoadMessage('');
+      if (loaded) {
+        lastLoadRef.current = { lat, lon, sLat: spanL || 0.04, sLon: spanLn || 0.06, count: loaded.length };
+        setPoints(loaded);
         // Markers are drawn from coordinates alone; addresses arrive for the points on screen list.
-        fetchInfos(data.points.slice(0, 30).map((p) => p.id));
-        // Nothing is picked automatically: the user chooses a point by clicking it.
+        fetchInfos(loaded.slice(0, 30).map((p) => p.id));
+
+        let autoMatched = null;
+        if (!initialAutoSelectedRef.current && initialTargetRef.current && loaded.length > 0) {
+          initialAutoSelectedRef.current = true;
+          const target = initialTargetRef.current;
+          if (target.terminalNumber && target.provider) {
+            autoMatched = loaded.find(
+              (p) => p.terminalNumber === target.terminalNumber && p.provider === target.provider
+            );
+          }
+          if (!autoMatched) {
+            let bestD2 = Infinity;
+            for (const p of loaded) {
+              const d2 = (p.lat - target.lat) ** 2 + (p.lon - target.lon) ** 2;
+              if (d2 < 0.000002 && d2 < bestD2) {
+                bestD2 = d2;
+                autoMatched = p;
+              }
+            }
+          }
+          if (autoMatched) {
+            fetchInfos([autoMatched.id]);
+          }
+        }
+
         setSelectedPoint((prev) => {
+          if (autoMatched && !prev) return autoMatched;
           if (!prev) return null;
-          return data.points.some((p) => p.id === prev.id)
-            ? data.points.find((p) => p.id === prev.id)
+          return loaded.some((p) => p.id === prev.id)
+            ? loaded.find((p) => p.id === prev.id)
             : null;
         });
       }
     } catch (e) {
       console.error('Error fetching points:', e);
-    } finally {
-      if (requestId === requestIdRef.current) setLoadingPoints(false);
     }
   }
 
   async function fetchInfos(ids) {
     if (!ids || ids.length === 0) return {};
     try {
-      const res = await fetch(`/api/pvz-info?ids=${encodeURIComponent(ids.join(','))}`);
-      const data = await res.json();
-      if (data.info) {
-        setPointInfo((prev) => ({ ...prev, ...data.info }));
-        return data.info;
+      const infoMap = await fetchPvzInfo(ids);
+      if (infoMap) {
+        setPointInfo((prev) => ({ ...prev, ...infoMap }));
+        return infoMap;
       }
     } catch (e) {
       console.warn('Address fetch failed:', e);
@@ -411,7 +474,9 @@ export default function PvzYandexMapModal({ initialAddress, onSelectPvz, onClose
       onSelectPvz({
         address: info?.address || '',
         provider: pt.deliveryCode || pt.provider,
-        terminalNumber: pt.terminalNumber || ''
+        terminalNumber: pt.terminalNumber || '',
+        lat: pt.lat,
+        lon: pt.lon
       });
       onClose();
     };
@@ -424,10 +489,9 @@ export default function PvzYandexMapModal({ initialAddress, onSelectPvz, onClose
 
     window.__isMapSearching = true;
     try {
-      const res = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`);
-      const data = await res.json();
-      if (data.results && data.results.length > 0) {
-        const item = data.results[0];
+      const results = await geocode(q);
+      if (results && results.length > 0) {
+        const item = results[0];
         mapInstanceRef.current.setCenter([item.lat, item.lon], 13, { duration: 500 }).then(() => {
           setTimeout(() => {
             window.__isMapSearching = false;
@@ -439,7 +503,6 @@ export default function PvzYandexMapModal({ initialAddress, onSelectPvz, onClose
       }
     } catch (e) {
       console.warn('Geocode search error:', e);
-      window.__isMapSearching = false;
     }
   }
 
@@ -447,10 +510,9 @@ export default function PvzYandexMapModal({ initialAddress, onSelectPvz, onClose
     setSearchQuery(val);
     if (val.trim().length >= 2) {
       try {
-        const res = await fetch(`/api/geocode?q=${encodeURIComponent(val)}`);
-        const data = await res.json();
-        setSuggestions(data.results || []);
-      } catch (e) {
+        const results = await geocode(val);
+        setSuggestions(results || []);
+      } catch {
         setSuggestions([]);
       }
     } else {
@@ -485,7 +547,9 @@ export default function PvzYandexMapModal({ initialAddress, onSelectPvz, onClose
       address: pointInfo[selectedPoint.id]?.address || selectedPoint.address || '',
       // Avito orders need its own deliveryCode (five-post, yandex-market-pvz, cdek…).
       provider: selectedPoint.deliveryCode || selectedPoint.provider || 'pochta',
-      terminalNumber: selectedPoint.terminalNumber || ''
+      terminalNumber: selectedPoint.terminalNumber || '',
+      lat: selectedPoint.lat,
+      lon: selectedPoint.lon
     });
     onClose();
   }

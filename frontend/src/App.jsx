@@ -10,7 +10,6 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
-  QrCode,
   LogOut,
   User,
   Plus,
@@ -19,31 +18,138 @@ import {
   ShieldAlert,
   ShoppingBag,
   CreditCard,
-  Zap,
   Tag,
   Settings,
   MapPin,
   UserCheck,
-  Mail,
-  Phone,
   AlertTriangle,
-  Check
+  Check,
+  Globe,
+  Wallet,
+  FolderOpen,
+  Navigation
 } from 'lucide-react';
 import PvzYandexMapModal from './PvzYandexMapModal';
+import AddressSettingsPage from './AddressSettingsPage';
+import avitoCartIcon from './assets/avito-cart-white.svg';
 import { providerName } from './providers';
+import {
+  getBootstrap,
+  openAvitoLogin,
+  closeAvitoLogin,
+  logoutUser,
+  saveSettings,
+  checkItem,
+  createTask,
+  updateTask,
+  deleteTask,
+  runTaskNow,
+  verifyAvitoSession,
+  refreshProxies,
+  updateProxyConfig,
+  openDataDir,
+  openExternalUrl,
+  clearAppCache,
+  restartApp,
+  writeClientLog,
+  subscribeEvents
+} from './api';
+function toLocalInputValue(dateInput) {
+  if (!dateInput) return '';
+  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (Number.isNaN(d.getTime())) {
+    return typeof dateInput === 'string' ? dateInput.slice(0, 19) : '';
+  }
+  const tzOffset = d.getTimezoneOffset() * 60000;
+  return new Date(d.getTime() - tzOffset).toISOString().slice(0, 19);
+}
+
+function buildImageCandidates(src) {
+  if (!src) return [];
+  const list = [src];
+  const m = src.match(/^(https?:\/\/)(\d+\.img\.avito\.st)(\/.*)$/i);
+  if (m) {
+    for (const shard of ['10.img.avito.st', '00.img.avito.st', '30.img.avito.st', '70.img.avito.st']) {
+      if (shard.toLowerCase() !== m[2].toLowerCase()) {
+        list.push(`${m[1]}${shard}${m[3]}`);
+      }
+    }
+  }
+  return list;
+}
+
+function ItemImage({ src, alt, className }) {
+  const candidates = buildImageCandidates(src);
+  const [idx, setIdx] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const showReal = Boolean(src) && idx < candidates.length;
+
+  return (
+    <div className={`item-img-shell ${className || ''}`}>
+      {(!showReal || !loaded) && (
+        <img src={avitoCartIcon} alt={alt} className="item-img-fallback" />
+      )}
+      {showReal && (
+        <img
+          src={candidates[idx]}
+          alt={alt}
+          className={`item-img-real ${loaded ? 'is-loaded' : 'is-loading'}`}
+          referrerPolicy="no-referrer"
+          onLoad={() => setLoaded(true)}
+          onError={() => {
+            setLoaded(false);
+            setIdx((cur) => cur + 1);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+const CRITERION_LABELS = {
+  best_price: 'Лучшая цена',
+  fastest: 'Самый быстрый',
+  default: 'По умолчанию Авито'
+};
+
+const DEFAULT_SETTINGS = {
+  recipient: { name: '', phone: '', email: '' },
+  pvzMode: 'manual',
+  pvzCriterion: 'best_price',
+  pickupPoint: { address: '', provider: 'pochta', terminalNumber: '' },
+  deliveryAddress: { id: null, addressText: '' }
+};
+
+const DEFAULT_PROXY_STATS = {
+  mode: 'hybrid',
+  totalFound: 0,
+  workingCount: 0,
+  failedCount: 0,
+  checking: false,
+  lastCheckedAt: null,
+  customProxies: [],
+  workingProxies: [],
+  lastError: null
+};
 
 export default function App() {
   const [tasks, setTasks] = useState([]);
   const [session, setSession] = useState(null);
-  const [settings, setSettings] = useState({
-    recipient: { name: '', phone: '', email: '' },
-    pickupPoint: { address: '', provider: 'pochta', terminalNumber: '' }
-  });
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [settingsValid, setSettingsValid] = useState(false);
+  const [logPath, setLogPath] = useState('');
+  const [activePage, setActivePage] = useState('main');
+  const [reopenSettingsOnBack, setReopenSettingsOnBack] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsSaveMsg, setSettingsSaveMsg] = useState('');
+  const [settingsErrorMsg, setSettingsErrorMsg] = useState('');
   const [showPvzMapModal, setShowPvzMapModal] = useState(false);
+  const [proxyStats, setProxyStats] = useState(DEFAULT_PROXY_STATS);
+  const [showProxyModal, setShowProxyModal] = useState(false);
+  const [proxyModeDraft, setProxyModeDraft] = useState('hybrid');
+  const [customProxiesText, setCustomProxiesText] = useState('');
+  const [savingProxyConfig, setSavingProxyConfig] = useState(false);
 
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showScheduleModal, setShowScheduleModal] = useState(false);
@@ -59,48 +165,146 @@ export default function App() {
   const [itemCheckError, setItemCheckError] = useState('');
   const [scheduleLoading, setScheduleLoading] = useState(false);
 
-  // One-button Avito sign-in: the backend opens a real browser window and closes it on success
+  // One-button Avito sign-in inside Tauri WebView2
   const [authState, setAuthState] = useState('idle');
   const [authMessage, setAuthMessage] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
+  const [sessionExpiredMessage, setSessionExpiredMessage] = useState('');
+  const [checkingScheduleReady, setCheckingScheduleReady] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false);
+  const [showRestartModal, setShowRestartModal] = useState(false);
+  const [restartingApp, setRestartingApp] = useState(false);
+  const [showClearCacheConfirm, setShowClearCacheConfirm] = useState(false);
+  const authStateRef = useRef('idle');
+  const showProxyModalRef = useRef(false);
 
-  const wsRef = useRef(null);
-
-  // Initialize data and WebSocket
   useEffect(() => {
-    fetchStatus();
-    fetchTasks();
-    fetchSettings();
-    setupWebSocket();
+    authStateRef.current = authState;
+  }, [authState]);
 
-    return () => {
-      if (wsRef.current) wsRef.current.close();
+  useEffect(() => {
+    showProxyModalRef.current = showProxyModal;
+  }, [showProxyModal]);
+
+  useEffect(() => {
+    let cleanup = () => {};
+    let disposed = false;
+
+    const onWinErr = (ev) => {
+      writeClientLog('error', `window.error: ${ev.message || 'unknown'} (${ev.filename || ''}:${ev.lineno || 0})`);
     };
-  }, []);
+    const onRej = (ev) => {
+      const reason = ev?.reason?.message || String(ev?.reason || 'unknown');
+      writeClientLog('error', `unhandledrejection: ${reason}`);
+    };
+    window.addEventListener('error', onWinErr);
+    window.addEventListener('unhandledrejection', onRej);
 
-  function setupWebSocket() {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
-
-    ws.onmessage = (event) => {
+    async function init() {
       try {
-        const { type, payload } = JSON.parse(event.data);
-        if (type === 'INIT') {
-          if (payload.tasks) setTasks(payload.tasks);
-          if (payload.session) setSession(payload.session);
-          if (payload.settings) {
-            setSettings(payload.settings);
-            validateSettings(payload.settings);
+        const data = await getBootstrap();
+        if (disposed) return;
+        if (data.tasks) setTasks(data.tasks);
+        if (data.authenticated && data.user) {
+          setSession({ user: data.user });
+        } else {
+          setSession(null);
+        }
+        if (data.auth) {
+          setAuthState(data.auth.state || 'idle');
+          setAuthMessage(data.auth.message || '');
+          if (data.auth.expired) {
+            setSession(null);
+            setSessionExpiredMessage(
+              data.auth.message || 'Сессия устарела, пожалуйста, войдите в аккаунт авито заново'
+            );
           }
-        } else if (type === 'TASK_ADDED') {
-          setTasks((prev) => [payload.task, ...prev.filter((t) => t.id !== payload.task.id)]);
-        } else if (type === 'TASK_UPDATED') {
-          setTasks((prev) => prev.map((t) => (t.id === payload.task.id ? payload.task : t)));
-        } else if (type === 'TASK_DELETED') {
-          setTasks((prev) => prev.filter((t) => t.id !== payload.taskId));
-        } else if (type === 'TASK_LOG') {
+        }
+        if (data.settings) {
+          setSettings({
+            ...DEFAULT_SETTINGS,
+            ...data.settings,
+            recipient: { ...DEFAULT_SETTINGS.recipient, ...data.settings.recipient },
+            pickupPoint: { ...DEFAULT_SETTINGS.pickupPoint, ...data.settings.pickupPoint },
+            deliveryAddress: { ...DEFAULT_SETTINGS.deliveryAddress, ...data.settings.deliveryAddress }
+          });
+          setSettingsValid(!!data.settingsValid);
+        }
+        if (data.logPath) setLogPath(data.logPath);
+        if (data.proxyStats) {
+          setProxyStats(data.proxyStats);
+          setProxyModeDraft(data.proxyStats.mode || 'hybrid');
+          setCustomProxiesText((data.proxyStats.customProxies || []).join('\n'));
+        }
+      } catch (err) {
+        console.error('Bootstrap failed:', err);
+        writeClientLog('error', `Bootstrap failed: ${err?.message || err}`);
+      }
+      const unsub = await subscribeEvents({
+        onAuthState: (payload) => {
+          if (!payload) return;
+          setAuthState(payload.state || 'idle');
+          setAuthMessage(payload.message || '');
+          if (payload.state === 'success' && payload.user) {
+            setSession({ user: payload.user });
+            setShowLoginModal(false);
+            setSessionExpiredMessage('');
+          } else if (payload.state === 'idle' && !payload.user) {
+            setSession(null);
+            if (payload.expired) {
+              setSessionExpiredMessage(
+                payload.message || 'Сессия устарела, пожалуйста, войдите в аккаунт авито заново'
+              );
+            }
+          }
+        },
+        onSessionExpired: (payload) => {
+          setSession(null);
+          setSessionExpiredMessage(
+            payload?.message || 'Сессия устарела, пожалуйста, войдите в аккаунт авито заново'
+          );
+        },
+        onLoginOpened: () => {
+          setAuthState('pending');
+          setAuthMessage('Окно входа Авито открыто. Войдите в аккаунт — окно закроется само.');
+        },
+        onLoginClosed: () => {
+          setTimeout(() => {
+            if (authStateRef.current === 'pending') {
+              setAuthState('idle');
+              setAuthMessage('Окно входа закрыто. Можно попробовать снова.');
+            }
+          }, 1200);
+        },
+        onSettingsUpdated: (payload) => {
+          if (payload?.settings) {
+            setSettings({
+              ...DEFAULT_SETTINGS,
+              ...payload.settings,
+              recipient: { ...DEFAULT_SETTINGS.recipient, ...payload.settings.recipient },
+              pickupPoint: { ...DEFAULT_SETTINGS.pickupPoint, ...payload.settings.pickupPoint },
+              deliveryAddress: { ...DEFAULT_SETTINGS.deliveryAddress, ...payload.settings.deliveryAddress }
+            });
+            setSettingsValid(!!payload.isValid);
+          }
+        },
+        onTaskAdded: (payload) => {
+          if (payload?.task) {
+            setTasks((prev) => [payload.task, ...prev.filter((t) => t.id !== payload.task.id)]);
+          }
+        },
+        onTaskUpdated: (payload) => {
+          if (payload?.task) {
+            setTasks((prev) => prev.map((t) => (t.id === payload.task.id ? payload.task : t)));
+          }
+        },
+        onTaskDeleted: (payload) => {
+          if (payload?.taskId) {
+            setTasks((prev) => prev.filter((t) => t.id !== payload.taskId));
+          }
+        },
+        onTaskLog: (payload) => {
+          if (!payload?.taskId) return;
           setTasks((prev) =>
             prev.map((t) => {
               if (t.id === payload.taskId) {
@@ -110,128 +314,78 @@ export default function App() {
               return t;
             })
           );
-        } else if (type === 'SETTINGS_UPDATED') {
-          if (payload.settings) {
-            setSettings(payload.settings);
-            validateSettings(payload.settings);
+        },
+        onProxyStats: (stats) => {
+          if (!stats) return;
+          setProxyStats(stats);
+          if (!showProxyModalRef.current) {
+            setProxyModeDraft(stats.mode || 'hybrid');
+            setCustomProxiesText((stats.customProxies || []).join('\n'));
           }
-        } else if (type === 'AUTH_STATE') {
-          setAuthState(payload.state || 'idle');
-          setAuthMessage(payload.message || '');
-          if (payload.state === 'success') {
-            setSession({ user: payload.user });
-            setShowLoginModal(false);
-          }
-        } else if (type === 'LOGOUT') {
-          setSession(null);
         }
-      } catch (err) {
-        console.error('WS parse error:', err);
-      }
+      });
+
+      if (disposed) unsub();
+      else cleanup = unsub;
+    }
+
+    init().catch((err) => console.error('Tauri init error:', err));
+
+    return () => {
+      disposed = true;
+      window.removeEventListener('error', onWinErr);
+      window.removeEventListener('unhandledrejection', onRej);
+      cleanup();
     };
-
-    ws.onclose = () => {
-      setTimeout(setupWebSocket, 3000);
-    };
-  }
-
-  function validateSettings(s) {
-    const isValid = !!(
-      s &&
-      s.recipient?.name?.trim() &&
-      s.recipient?.phone?.trim() &&
-      s.recipient?.email?.trim() &&
-      s.pickupPoint?.address?.trim()
-    );
-    setSettingsValid(isValid);
-    return isValid;
-  }
-
-  async function fetchStatus() {
-    try {
-      const res = await fetch('/api/status');
-      const data = await res.json();
-      if (data.authenticated) {
-        setSession({ user: data.user });
-      } else {
-        setSession(null);
-      }
-      if (data.auth) {
-        setAuthState(data.auth.state || 'idle');
-        setAuthMessage(data.auth.message || '');
-      }
-    } catch (e) {
-      console.error('Error fetching status:', e);
-    }
-  }
-
-  async function fetchTasks() {
-    try {
-      const res = await fetch('/api/tasks');
-      const data = await res.json();
-      if (data.tasks) {
-        setTasks(data.tasks);
-      }
-    } catch (e) {
-      console.error('Error fetching tasks:', e);
-    }
-  }
-
-  async function fetchSettings() {
-    try {
-      const res = await fetch('/api/settings');
-      const data = await res.json();
-      if (data.settings) {
-        setSettings(data.settings);
-        setSettingsValid(data.isValid);
-      }
-    } catch (e) {
-      console.error('Error fetching settings:', e);
-    }
-  }
+  }, []);
 
   async function handleSaveSettings(e) {
     e.preventDefault();
-    setSavingSettings(true);
+    setSettingsErrorMsg('');
     setSettingsSaveMsg('');
+    if (settings.pvzMode === 'manual' && !settings.pickupPoint?.address?.trim()) {
+      setSettingsErrorMsg('Выберите пункт выдачи на карте.');
+      return;
+    }
+    if (
+      settings.pvzMode === 'auto' &&
+      !settings.deliveryAddress?.id &&
+      !settings.deliveryAddress?.addressText?.trim()
+    ) {
+      setSettingsErrorMsg('Для автовыбора ПВЗ укажите ваш адрес доставки.');
+      return;
+    }
+    setSavingSettings(true);
     try {
-      const res = await fetch('/api/settings', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(settings)
-      });
-      const data = await res.json();
-      if (!res.ok || data.error) {
-        throw new Error(data.error || 'Ошибка при сохранении настроек');
-      }
-      setSettings(data.settings);
-      setSettingsValid(data.isValid);
+      const res = await saveSettings(settings);
+      setSettingsValid(!!res.isValid);
       setSettingsSaveMsg('Настройки успешно сохранены!');
       setTimeout(() => {
         setShowSettingsModal(false);
         setSettingsSaveMsg('');
-      }, 1000);
+      }, 750);
     } catch (err) {
-      alert(err.message);
+      setSettingsErrorMsg(typeof err === 'string' ? err : err?.message || 'Ошибка при сохранении настроек');
     } finally {
       setSavingSettings(false);
     }
   }
 
+  function openAddressPage(fromSettings = false) {
+    setReopenSettingsOnBack(fromSettings);
+    setShowSettingsModal(false);
+    setActivePage('address');
+  }
   async function handleAuthStart() {
     setAuthLoading(true);
     setAuthMessage('');
     try {
-      const res = await fetch('/api/auth/start', { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok || data.error) {
-        throw new Error(data.error || 'Не удалось открыть окно входа');
-      }
+      await openAvitoLogin();
       setAuthState('pending');
-      setAuthMessage('Окно Авито открыто. Войдите в аккаунт — оно закроется само.');
+      setAuthMessage('Окно входа Авито открыто. Войдите в аккаунт — окно закроется само.');
     } catch (err) {
       setAuthState('failed');
-      setAuthMessage(err.message);
+      setAuthMessage(typeof err === 'string' ? err : err?.message || 'Не удалось открыть окно входа');
     } finally {
       setAuthLoading(false);
     }
@@ -239,9 +393,9 @@ export default function App() {
 
   async function handleAuthCancel() {
     try {
-      await fetch('/api/auth/cancel', { method: 'POST' });
+      await closeAvitoLogin();
     } catch (err) {
-      console.error('Auth cancel error:', err);
+      console.error('Close login window error:', err);
     }
     setAuthState('idle');
     setAuthMessage('');
@@ -249,7 +403,7 @@ export default function App() {
 
   async function handleLogout() {
     try {
-      await fetch('/api/logout', { method: 'POST' });
+      await logoutUser();
       setSession(null);
       setShowUserMenu(false);
     } catch (e) {
@@ -271,24 +425,15 @@ export default function App() {
     setCheckedItem(null);
 
     try {
-      const res = await fetch('/api/check-item', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url })
-      });
-      const data = await res.json();
-      if (!res.ok || data.error) {
-        throw new Error(data.error || 'Не удалось проверить товар');
-      }
-
-      if (!data.item || !data.item.isDeliverySupported) {
+      const item = await checkItem(url);
+      if (!item || !item.isDeliverySupported) {
         setItemCheckError('Данный товар не поддерживает Авито доставку');
         setCheckedItem(null);
       } else {
-        setCheckedItem(data.item);
+        setCheckedItem(item);
       }
     } catch (err) {
-      setItemCheckError(err.message);
+      setItemCheckError(typeof err === 'string' ? err : err?.message || 'Не удалось проверить товар');
     } finally {
       setCheckingUrl(false);
     }
@@ -312,33 +457,20 @@ export default function App() {
     try {
       let currentItemInfo = checkedItem;
       if (!currentItemInfo) {
-        const checkRes = await fetch('/api/check-item', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: itemUrl })
-        });
-        const checkData = await checkRes.json();
-        if (!checkData.item?.isDeliverySupported) {
+        const checked = await checkItem(itemUrl);
+        if (!checked?.isDeliverySupported) {
           setItemCheckError('Данный товар не поддерживает Авито доставку');
           setScheduleLoading(false);
           return;
         }
-        currentItemInfo = checkData.item;
+        currentItemInfo = checked;
       }
 
-      const res = await fetch('/api/tasks', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url: itemUrl,
-          scheduledAt,
-          itemInfo: currentItemInfo
-        })
+      await createTask({
+        url: itemUrl,
+        scheduledAt,
+        itemInfo: currentItemInfo
       });
-      const data = await res.json();
-      if (!res.ok || data.error) {
-        throw new Error(data.error || 'Ошибка при создании задачи');
-      }
 
       setShowScheduleModal(false);
       setItemUrl('');
@@ -346,7 +478,7 @@ export default function App() {
       setCheckedItem(null);
       setItemCheckError('');
     } catch (err) {
-      alert(err.message);
+      alert(typeof err === 'string' ? err : err?.message || 'Ошибка при создании задачи');
     } finally {
       setScheduleLoading(false);
     }
@@ -358,19 +490,14 @@ export default function App() {
     if (!editingTask) return;
 
     try {
-      const res = await fetch(`/api/tasks/${editingTask.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          scheduledAt: editingTask.scheduledAt,
-          url: editingTask.url
-        })
+      await updateTask({
+        id: editingTask.id,
+        scheduledAt: editingTask.scheduledAt,
+        url: editingTask.url
       });
-      if (res.ok) {
-        setEditingTask(null);
-      }
+      setEditingTask(null);
     } catch (err) {
-      alert(err.message);
+      alert(typeof err === 'string' ? err : err?.message || 'Ошибка обновления задачи');
     }
   }
 
@@ -380,65 +507,198 @@ export default function App() {
       return;
     }
     try {
-      await fetch(`/api/tasks/${taskId}`, { method: 'DELETE' });
+      await deleteTask(taskId);
     } catch (err) {
-      alert(err.message);
+      alert(typeof err === 'string' ? err : err?.message || 'Ошибка удаления');
     }
   }
 
   // Run task immediately
   async function handleRunTask(taskId) {
     try {
-      await fetch(`/api/tasks/${taskId}/run`, { method: 'POST' });
+      await runTaskNow(taskId);
     } catch (err) {
-      alert(err.message);
+      alert(typeof err === 'string' ? err : err?.message || 'Ошибка запуска');
     }
   }
 
-  // Toggle card expansion
+  // Open Proxy modal
+  function openProxyModal() {
+    setProxyModeDraft(proxyStats.mode || 'hybrid');
+    setCustomProxiesText((proxyStats.customProxies || []).join('\n'));
+    setShowProxyModal(true);
+  }
+
+  async function handleSaveProxyConfig(e) {
+    e.preventDefault();
+    setSavingProxyConfig(true);
+    try {
+      const list = customProxiesText
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const updated = await updateProxyConfig(proxyModeDraft, list);
+      setProxyStats(updated);
+      setShowProxyModal(false);
+      if (list.length > 0 && proxyModeDraft !== 'direct_only') {
+        refreshProxies().catch((err) => console.error('Background proxy refresh error:', err));
+      }
+    } catch (err) {
+      alert(typeof err === 'string' ? err : err?.message || 'Ошибка сохранения настроек прокси');
+    } finally {
+      setSavingProxyConfig(false);
+    }
+  }
+
+  async function handleRefreshProxies() {
+    try {
+      const list = customProxiesText
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      // Persist any newly pasted custom proxies before running refresh
+      await updateProxyConfig(proxyModeDraft, list);
+      const updated = await refreshProxies();
+      setProxyStats(updated);
+    } catch (err) {
+      alert(typeof err === 'string' ? err : err?.message || 'Ошибка проверки прокси');
+    }
+  }
+
   function toggleExpand(taskId) {
     setExpandedTasks((prev) => {
       const next = new Set(prev);
-      if (next.has(taskId)) {
-        next.delete(taskId);
-      } else {
-        next.add(taskId);
-      }
+      if (next.has(taskId)) next.delete(taskId);
+      else next.add(taskId);
       return next;
     });
   }
 
-  // Open schedule dialog
-  function openScheduleDialog() {
+  async function openScheduleDialog() {
+    if (checkingScheduleReady) return;
+
+    // 1. Сначала проверяем заполненность всех настроек
+    if (!settingsValid) {
+      setSettingsErrorMsg(
+        'Перед планированием покупки заполните все обязательные настройки получателя и ПВЗ/адреса.'
+      );
+      setSettingsSaveMsg('');
+      setShowSettingsModal(true);
+      return;
+    }
+
+    // 2. Затем проверяем работоспособность токена (при необходимости обновляем через rt)
+    setCheckingScheduleReady(true);
+    try {
+      const res = await verifyAvitoSession();
+      if (!res || res.state !== 'success') {
+        setSession(null);
+        if (res?.expired) {
+          setSessionExpiredMessage(
+            res.message || 'Сессия устарела, пожалуйста, войдите в аккаунт авито заново'
+          );
+        } else {
+          setShowLoginModal(true);
+        }
+        return;
+      }
+    } catch (err) {
+      alert(typeof err === 'string' ? err : err?.message || 'Не удалось проверить сессию Авито');
+      return;
+    } finally {
+      setCheckingScheduleReady(false);
+    }
+
+    // 3. Отображаем окно настройки запланированной покупки
     const nextTime = new Date(Date.now() + 5 * 60 * 1000);
-    const tzOffset = nextTime.getTimezoneOffset() * 60000;
-    const localISOTime = new Date(nextTime.getTime() - tzOffset).toISOString().slice(0, 16);
-    setScheduledAt(localISOTime);
+    setScheduledAt(toLocalInputValue(nextTime));
     setItemUrl('');
     setCheckedItem(null);
     setItemCheckError('');
     setShowScheduleModal(true);
   }
 
+  async function handleClearCache() {
+    if (clearingCache) return;
+    setClearingCache(true);
+    setSettingsErrorMsg('');
+    try {
+      await clearAppCache();
+      setTasks([]);
+      setSession(null);
+      setSettings({ ...DEFAULT_SETTINGS });
+      setExpandedTasks(new Set());
+      setShowClearCacheConfirm(false);
+      setShowSettingsModal(false);
+      setShowRestartModal(true);
+    } catch (err) {
+      setSettingsErrorMsg(typeof err === 'string' ? err : err?.message || 'Не удалось очистить кэш');
+      setShowClearCacheConfirm(false);
+    } finally {
+      setClearingCache(false);
+    }
+  }
+
+  async function handleRestartApp() {
+    if (restartingApp) return;
+    setRestartingApp(true);
+    try {
+      await restartApp();
+    } catch (err) {
+      setRestartingApp(false);
+      alert(typeof err === 'string' ? err : err?.message || 'Не удалось перезапустить приложение');
+    }
+  }
+  const hasCustomProxies = (proxyStats.customProxies?.length || 0) > 0;
+  const proxyDotClass = proxyStats.checking
+    ? 'checking'
+    : proxyStats.mode === 'direct_only' || !hasCustomProxies
+    ? ''
+    : proxyStats.workingCount > 0
+    ? 'ok'
+    : 'warn';
+
   return (
     <div className="app-container">
       {/* Header */}
       <header className="app-header">
-        <a href="#" className="brand">
-          <div className="brand-logo">A</div>
-          <div className="brand-text">
-            Avito<span>AutoBuy</span>
+        <div className="brand">
+          <div className="brand-logo">
+            <img src={avitoCartIcon} alt="AvitoAutoBuy" className="brand-logo-img" />
           </div>
-        </a>
-
-        <div className="header-center">
-          <button className="btn-schedule-main" onClick={openScheduleDialog}>
-            <Plus size={18} />
-            Запланировать покупку
-          </button>
+          <div className="brand-text">
+            AvitoAutoBuy
+          </div>
         </div>
 
         <div className="header-right">
+          <button
+            className="btn-schedule-main"
+            onClick={openScheduleDialog}
+            disabled={checkingScheduleReady}
+          >
+            {checkingScheduleReady ? <RefreshCw size={15} className="spin" /> : <Plus size={16} />}
+            <span>{checkingScheduleReady ? 'Проверка сессии...' : 'Запланировать покупку'}</span>
+          </button>
+          <button
+            className="btn-proxy-header"
+            onClick={openProxyModal}
+            title="Настройки прокси и статус пула"
+          >
+            <Globe size={16} />
+            <span>Прокси</span>
+            <span className={`proxy-status-dot ${proxyDotClass}`} />
+            <span style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+              {proxyStats.checking
+                ? `Проверка… (${proxyStats.workingCount || 0} раб.)`
+                : proxyStats.mode === 'direct_only'
+                ? 'Выкл'
+                : !hasCustomProxies
+                ? 'Не заданы'
+                : `${proxyStats.workingCount} раб.`}
+            </span>
+          </button>
+
           {/* Settings Button */}
           <button
             className="btn-settings-header"
@@ -464,15 +724,19 @@ export default function App() {
                   alt="User"
                   className="user-avatar"
                 />
-                <span>{session.user.name || 'Иван'}</span>
+                <span>{session.user.name || 'Пользователь'}</span>
               </button>
 
               {showUserMenu && (
                 <div className="user-dropdown">
-                  <div style={{ padding: '8px 12px', fontSize: '12px', color: 'var(--text-muted)' }}>
-                    {session.user.phone}
-                  </div>
-                  <hr style={{ borderColor: 'var(--border-color)', margin: '4px 0' }} />
+                  {session.user.phone && (
+                    <>
+                      <div style={{ padding: '8px 12px', fontSize: '12px', color: 'var(--text-muted)' }}>
+                        {session.user.phone}
+                      </div>
+                      <hr style={{ borderColor: 'var(--border-color)', margin: '4px 0' }} />
+                    </>
+                  )}
                   <button
                     className="user-dropdown-item"
                     onClick={() => {
@@ -492,7 +756,7 @@ export default function App() {
             </div>
           ) : (
             <button
-              className="btn-secondary"
+              className="btn-secondary btn-login-header"
               onClick={() => {
                 setAuthState('idle');
                 setAuthMessage('');
@@ -508,6 +772,57 @@ export default function App() {
 
       {/* Main Content */}
       <main className="main-content">
+        {activePage === 'address' ? (
+          <AddressSettingsPage
+            authenticated={!!(session && session.user)}
+            selectedAddress={settings.deliveryAddress}
+            onOpenLogin={() => {
+              setAuthState('idle');
+              setAuthMessage('');
+              setShowLoginModal(true);
+            }}
+            onSelectAddress={async (addr) => {
+              const nextSettings = {
+                ...settings,
+                pvzMode: 'auto',
+                deliveryAddress: addr
+              };
+              setSettings(nextSettings);
+              try {
+                const res = await saveSettings(nextSettings);
+                setSettingsValid(!!res?.isValid);
+              } catch (err) {
+                console.error('Failed saving delivery address:', err);
+              }
+            }}
+            onAddressDeleted={async (deletedId, remainingList) => {
+              if (settings.deliveryAddress?.id !== deletedId) return;
+              const fallback = remainingList.find((a) => a.isDefault) || remainingList[0];
+              const nextAddr = fallback
+                ? { id: fallback.id, addressText: fallback.fullText }
+                : { id: null, addressText: '' };
+              const nextSettings = {
+                ...settings,
+                deliveryAddress: nextAddr
+              };
+              setSettings(nextSettings);
+              try {
+                const res = await saveSettings(nextSettings);
+                setSettingsValid(!!res?.isValid);
+              } catch (err) {
+                console.error('Failed updating address after delete:', err);
+              }
+            }}
+            onBack={() => {
+              setActivePage('main');
+              if (reopenSettingsOnBack) {
+                setShowSettingsModal(true);
+                setReopenSettingsOnBack(false);
+              }
+            }}
+          />
+        ) : (
+          <>
         <div className="page-title-row">
           <div>
             <h1 className="page-title">Запланированные покупки</h1>
@@ -522,7 +837,7 @@ export default function App() {
             >
               <AlertTriangle size={16} />
               <span>
-                <strong>Внимание:</strong> Заполните настройки получателя и ПВЗ перед планированием покупок
+                <strong>Внимание:</strong> Заполните настройки получателя и доставки перед планированием покупок
               </span>
             </div>
           )}
@@ -535,12 +850,16 @@ export default function App() {
             </div>
             <h2 className="empty-title">Нет запланированных покупок</h2>
             <p className="empty-desc">
-              Добавьте ссылку на объявление Авито, выберите время, и система автоматически оформит заказ с
-              доставкой в указанный пункт выдачи и оплатой через СБП.
+              Добавьте ссылку на объявление Авито, выберите точное время (до секунды), и система автоматически оформит
+              заказ и оплатит его с баланса Авито Кошелька.
             </p>
-            <button className="btn-schedule-main" onClick={openScheduleDialog}>
-              <Plus size={18} />
-              Запланировать покупку
+            <button
+              className="btn-schedule-main"
+              onClick={openScheduleDialog}
+              disabled={checkingScheduleReady}
+            >
+              {checkingScheduleReady ? <RefreshCw size={16} className="spin" /> : <Plus size={18} />}
+              <span>{checkingScheduleReady ? 'Проверка сессии...' : 'Запланировать покупку'}</span>
             </button>
           </div>
         ) : (
@@ -549,35 +868,29 @@ export default function App() {
               const isExpanded = expandedTasks.has(task.id);
               return (
                 <div className="purchase-card" key={task.id}>
-                  {/* Main Block */}
                   <div className="card-main">
                     <div className="item-thumb-wrapper">
-                      {task.image ? (
-                        <img src={task.image} alt={task.title} className="item-thumb" />
-                      ) : (
-                        <ShoppingBag size={32} className="item-thumb-placeholder" />
-                      )}
+                      <ItemImage
+                        key={task.image || task.id}
+                        src={task.image}
+                        alt={task.title}
+                        className="item-thumb"
+                      />
                     </div>
 
                     <div className="item-info">
                       <div className="item-title-row">
-                        <a
-                          href={task.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="item-title"
-                          title={task.title}
-                        >
+                        <span className="item-title" title={task.title}>
                           {task.title}
-                        </a>
-                        <a
-                          href={task.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          style={{ color: 'var(--text-muted)' }}
+                        </span>
+                        <button
+                          type="button"
+                          className="item-external-btn"
+                          title="Открыть объявление в браузере"
+                          onClick={() => openExternalUrl(task.url).catch((err) => alert(String(err)))}
                         >
                           <ExternalLink size={14} />
-                        </a>
+                        </button>
                       </div>
 
                       <div className="item-meta">
@@ -599,7 +912,6 @@ export default function App() {
                           </span>
                         </div>
 
-                        {/* Status Badge */}
                         {task.status === 'pending' && (
                           <div className="status-badge pending">
                             <Clock size={13} />
@@ -610,6 +922,12 @@ export default function App() {
                           <div className="status-badge running">
                             <RefreshCw size={13} className="spin" />
                             Выполняется
+                          </div>
+                        )}
+                        {task.status === 'paid' && (
+                          <div className="status-badge paid">
+                            <CheckCircle2 size={13} />
+                            Оплачено
                           </div>
                         )}
                         {task.status === 'awaiting_payment' && (
@@ -627,13 +945,12 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Actions */}
                     <div className="card-actions">
                       <button
                         className="icon-btn run"
                         title="Запустить закупку сейчас"
                         onClick={() => handleRunTask(task.id)}
-                        disabled={task.status === 'running'}
+                        disabled={task.status === 'running' || task.status === 'paid'}
                       >
                         <Play size={16} />
                       </button>
@@ -641,7 +958,8 @@ export default function App() {
                       <button
                         className="icon-btn"
                         title="Редактировать"
-                        onClick={() => setEditingTask({ ...task })}
+                        onClick={() => setEditingTask({ ...task, scheduledAt: toLocalInputValue(task.scheduledAt) })}
+                        disabled={task.status === 'running' || task.status === 'paid' || task.status === 'awaiting_payment'}
                       >
                         <Edit2 size={16} />
                       </button>
@@ -664,7 +982,32 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* QR Code Section inside Card */}
+                  {task.status === 'paid' && (task.orderNumber || task.paymentAmount) && (
+                    <div className="card-wallet-paid">
+                      <div className="wallet-paid-badge">
+                        <Wallet size={14} />
+                        Оплачено Авито Кошельком
+                      </div>
+                      <div className="wallet-paid-details">
+                        <span>Заказ № {task.orderNumber || 'оформлен'}</span>
+                        {task.paymentAmount && <strong>Списано: {task.paymentAmount}</strong>}
+                      </div>
+                    </div>
+                  )}
+
+                  {task.status === 'error' && task.orderNumber && (
+                    <div className="card-wallet-unpaid">
+                      <div className="wallet-unpaid-badge">
+                        <AlertCircle size={14} />
+                        Заказ создан на Авито (требует оплаты в «Мои заказы»)
+                      </div>
+                      <div className="wallet-paid-details">
+                        <span>Заказ № {task.orderNumber}</span>
+                        {task.paymentAmount && <strong>К оплате: {task.paymentAmount}</strong>}
+                      </div>
+                    </div>
+                  )}
+
                   {task.qrCode && (
                     <div className="card-qr-section">
                       <div className="qr-image-wrapper">
@@ -672,7 +1015,7 @@ export default function App() {
                       </div>
                       <div className="qr-info">
                         <div className="qr-badge">
-                          <Zap size={14} />
+                          <CreditCard size={14} />
                           Оплата по СБП
                         </div>
                         <div className="qr-title">
@@ -687,11 +1030,8 @@ export default function App() {
                       </div>
                     </div>
                   )}
-
-                  {/* Expanded Section */}
                   {isExpanded && (
                     <div className="card-expanded">
-                      {/* Characteristics */}
                       {task.params && task.params.length > 0 && (
                         <div>
                           <div className="expanded-section-title">Характеристики товара</div>
@@ -706,7 +1046,6 @@ export default function App() {
                         </div>
                       )}
 
-                      {/* Execution Logs */}
                       <div>
                         <div className="expanded-section-title">Логи выполнения автозакупки</div>
                         <div className="logs-terminal" style={{ marginTop: '8px' }}>
@@ -731,7 +1070,6 @@ export default function App() {
                         </div>
                       </div>
 
-                      {/* Error Banner if any */}
                       {task.errorMessage && (
                         <div className="alert-banner error">
                           <AlertCircle size={16} />
@@ -739,12 +1077,8 @@ export default function App() {
                         </div>
                       )}
 
-                      {/* Expanded Actions */}
                       <div className="expanded-actions">
-                        <button
-                          className="btn-danger"
-                          onClick={() => handleDeleteTask(task.id)}
-                        >
+                        <button className="btn-danger" onClick={() => handleDeleteTask(task.id)}>
                           <Trash2 size={14} />
                           Удалить задачу
                         </button>
@@ -756,28 +1090,145 @@ export default function App() {
             })}
           </div>
         )}
+          </>
+        )}
       </main>
 
-      {/* Modal: Settings (Requirements) */}
+      {/* Modal: Proxy Settings & Pool Stats */}
+      {showProxyModal && (
+        <div className="modal-overlay" onClick={() => setShowProxyModal(false)}>
+          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Globe size={18} />
+                Настройки прокси
+              </h3>
+              <button className="modal-close-btn" onClick={() => setShowProxyModal(false)}>
+                <X size={20} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveProxyConfig}>
+              <div className="modal-body">
+                <div className="proxy-stats-grid">
+                  <div className="proxy-stat-box">
+                    <span className="proxy-stat-label">Указано</span>
+                    <span className="proxy-stat-value">{proxyStats.totalFound || 0}</span>
+                  </div>
+                  <div className="proxy-stat-box">
+                    <span className="proxy-stat-label">Рабочих</span>
+                    <span className="proxy-stat-value ok">{proxyStats.workingCount || 0}</span>
+                  </div>
+                  <div className="proxy-stat-box">
+                    <span className="proxy-stat-label">Не рабочих</span>
+                    <span className="proxy-stat-value err">{proxyStats.failedCount || 0}</span>
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                    fontSize: '12px',
+                    color: 'var(--text-secondary)'
+                  }}
+                >
+                  <span>
+                    Последняя проверка:{' '}
+                    {proxyStats.lastCheckedAt
+                      ? new Date(proxyStats.lastCheckedAt).toLocaleString('ru-RU', {
+                          day: '2-digit',
+                          month: '2-digit',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          second: '2-digit'
+                        })
+                      : 'ещё не выполнялась'}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleRefreshProxies}
+                    disabled={proxyStats.checking || !customProxiesText.trim()}
+                  >
+                    <RefreshCw size={14} className={proxyStats.checking ? 'spin' : ''} />
+                    {proxyStats.checking
+                      ? `Проверка… (${(proxyStats.workingCount || 0) + (proxyStats.failedCount || 0)}/${proxyStats.totalFound || 0})`
+                      : 'Проверить сейчас'}
+                  </button>
+                </div>
+
+                {proxyStats.lastError && (
+                  <div className="alert-banner error">
+                    <AlertCircle size={16} />
+                    <span>{proxyStats.lastError}</span>
+                  </div>
+                )}
+
+                <div className="form-group">
+                  <label className="form-label">Режим работы</label>
+                  <select
+                    className="form-input"
+                    value={proxyModeDraft}
+                    onChange={(e) => setProxyModeDraft(e.target.value)}
+                  >
+                    <option value="hybrid">Гибридный: напрямую, прокси при блокировке (429/403)</option>
+                    <option value="proxy_first">Сначала прокси, при отказе — напрямую</option>
+                    <option value="direct_only">Только напрямую (без прокси)</option>
+                  </select>
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">Свои прокси (по одному в строке)</label>
+                  <textarea
+                    className="form-input proxy-textarea"
+                    placeholder={'http://user:pass@host:port\nsocks5://user:pass@host:port\nhttp://user:pass@pool.host:10000-10049\nip:port:user:pass'}
+                    value={customProxiesText}
+                    onChange={(e) => setCustomProxiesText(e.target.value)}
+                  />
+                  <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                    Поддерживаются HTTP/HTTPS и SOCKS5 (в т.ч. с авторизацией и диапазоном портов вроде{' '}
+                    <code>:10000-10999</code>, до 2000 на строку). Введённые прокси автоматически проверяются на
+                    доступ к Авито и API без блокировки QRATOR.
+                  </span>
+                </div>
+              </div>
+
+              <div className="modal-footer">
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => setShowProxyModal(false)}
+                >
+                  Закрыть
+                </button>
+                <button type="submit" className="btn-primary" disabled={savingProxyConfig}>
+                  {savingProxyConfig ? 'Сохранение…' : 'Сохранить'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Settings */}
       {showSettingsModal && (
         <div className="modal-overlay">
-          <div className="modal-content">
+          <div className="modal-content settings-modal-content">
             <div className="modal-header">
               <h3 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <Settings size={18} />
                 Настройки пользователя
               </h3>
-              <button
-                className="modal-close-btn"
-                onClick={() => setShowSettingsModal(false)}
-              >
+              <button className="modal-close-btn" onClick={() => setShowSettingsModal(false)}>
                 <X size={20} />
               </button>
             </div>
 
-            <form onSubmit={handleSaveSettings}>
-              <div className="modal-body">
-                {/* Recipient Section */}
+            <form className="settings-modal-form" onSubmit={handleSaveSettings}>
+              <div className="modal-body settings-modal-body">
                 <div>
                   <div className="settings-section-title">
                     <UserCheck size={16} />
@@ -838,40 +1289,144 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Pickup Point Section */}
-                {/* Pickup Point Section (Minimalist: Address, Company, One Button) */}
                 <div style={{ marginTop: '16px' }}>
                   <div className="settings-section-title">
                     <MapPin size={16} />
-                    Пункт выдачи заказа
+                    Выбор пункта выдачи (ПВЗ)
                   </div>
 
-                  <div className="pvz-minimal-block">
-                    <div className="pvz-minimal-details">
-                      <div className="pvz-minimal-address">
-                        {settings.pickupPoint?.address || 'Пункт выдачи не выбран'}
-                      </div>
-                      <div className="pvz-minimal-company">
-                        Компания: <strong>{providerName(settings.pickupPoint?.provider)}</strong>
-                      </div>
-                    </div>
-
+                  <div className="pvz-mode-tabs">
                     <button
                       type="button"
-                      className="btn-change-pvz-map"
-                      onClick={() => setShowPvzMapModal(true)}
+                      className={`pvz-mode-btn ${settings.pvzMode !== 'auto' ? 'active' : ''}`}
+                      onClick={() => {
+                        setSettingsErrorMsg('');
+                        setSettings({ ...settings, pvzMode: 'manual' });
+                      }}
                     >
                       <MapPin size={15} />
-                      Изменить на карте
+                      Зафиксировать на карте
+                    </button>
+                    <button
+                      type="button"
+                      className={`pvz-mode-btn ${settings.pvzMode === 'auto' ? 'active' : ''}`}
+                      onClick={() => {
+                        setSettingsErrorMsg('');
+                        setSettings({ ...settings, pvzMode: 'auto' });
+                      }}
+                    >
+                      <Navigation size={15} />
+                      Автовыбор Авито
                     </button>
                   </div>
 
-                  <input
-                    type="hidden"
-                    value={settings.pickupPoint?.address || ''}
-                    required
-                  />
+                  {settings.pvzMode !== 'auto' ? (
+                    <div className="pvz-minimal-block">
+                      <div className="pvz-minimal-details">
+                        <div className="pvz-minimal-address">
+                          {settings.pickupPoint?.address || 'Пункт выдачи не выбран'}
+                        </div>
+                        <div className="pvz-minimal-company">
+                          Компания: <strong>{providerName(settings.pickupPoint?.provider)}</strong>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="btn-change-pvz-map"
+                        onClick={() => setShowPvzMapModal(true)}
+                      >
+                        <MapPin size={15} />
+                        Изменить на карте
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="pvz-auto-box">
+                      <div className="form-group">
+                        <label className="form-label">Критерий автовыбора ПВЗ</label>
+                        <select
+                          className="form-input"
+                          value={settings.pvzCriterion || 'best_price'}
+                          onChange={(e) =>
+                            setSettings({ ...settings, pvzCriterion: e.target.value })
+                          }
+                        >
+                          <option value="best_price">Лучшая цена</option>
+                          <option value="fastest">Самый быстрый</option>
+                          <option value="default">По умолчанию Авито</option>
+                        </select>
+                      </div>
+
+                      <div className="pvz-minimal-block">
+                        <div className="pvz-minimal-details">
+                          <div className="pvz-minimal-address">
+                            {settings.deliveryAddress?.addressText || 'Адрес доставки не выбран'}
+                          </div>
+                          <div className="pvz-minimal-company">
+                            {settings.deliveryAddress?.addressText
+                              ? 'Адрес для автовыбора ПВЗ'
+                              : 'Укажите свой адрес на странице адресов'}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          className="btn-change-pvz-map"
+                          onClick={() => openAddressPage(true)}
+                        >
+                          <Navigation size={15} />
+                          Настроить адрес
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
+
+                <div className="settings-logs-row">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="form-label" style={{ marginBottom: '2px' }}>
+                      Логи приложения (AppData)
+                    </div>
+                    <div className="settings-log-path" title={logPath}>
+                      {logPath || '%APPDATA%\\AvitoAutoBuy\\app.log'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => openDataDir().catch((err) => alert(String(err)))}
+                  >
+                    <FolderOpen size={14} />
+                    Открыть папку
+                  </button>
+                </div>
+
+                <div className="settings-logs-row">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="form-label" style={{ marginBottom: '2px' }}>
+                      Полный сброс и кэш
+                    </div>
+                    <div className="settings-log-path">
+                      Удаляет все задачи, покупки, настройки, токены, прокси, кэш и логи
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-danger-outline"
+                    onClick={() => setShowClearCacheConfirm(true)}
+                    disabled={clearingCache}
+                  >
+                    <Trash2 size={14} />
+                    Очистить кэш
+                  </button>
+                </div>
+
+                {settingsErrorMsg && (
+                  <div className="alert-banner error">
+                    <AlertCircle size={16} />
+                    <span>{settingsErrorMsg}</span>
+                  </div>
+                )}
 
                 {settingsSaveMsg && (
                   <div className="alert-banner success">
@@ -911,17 +1466,13 @@ export default function App() {
           <div className="modal-content" onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
               <h3 className="modal-title">Запланировать покупку</h3>
-              <button
-                className="modal-close-btn"
-                onClick={() => setShowScheduleModal(false)}
-              >
+              <button className="modal-close-btn" onClick={() => setShowScheduleModal(false)}>
                 <X size={20} />
               </button>
             </div>
 
             <form onSubmit={handleScheduleSubmit}>
               <div className="modal-body">
-                {/* If settings are incomplete, block and warn */}
                 {!settingsValid ? (
                   <div
                     className="alert-banner error"
@@ -932,8 +1483,8 @@ export default function App() {
                       Настройки пользователя не заполнены!
                     </div>
                     <div style={{ fontSize: '13px' }}>
-                      Для планирования автозакупки необходимо указать данные получателя (ФИО, телефон, почта) и
-                      адрес пункта выдачи по умолчанию.
+                      Для планирования автозакупки необходимо указать данные получателя (ФИО, телефон, почта) и способ
+                      выбора ПВЗ (пункт на карте или адрес доставки).
                     </div>
                     <button
                       type="button"
@@ -960,22 +1511,59 @@ export default function App() {
                   >
                     <div>
                       <div>
-                        <strong>ПВЗ:</strong> {settings.pickupPoint?.address}
+                        {settings.pvzMode === 'auto' ? (
+                          <>
+                            <strong>Авто-ПВЗ ({CRITERION_LABELS[settings.pvzCriterion] || 'Лучшая цена'}):</strong>{' '}
+                            {settings.deliveryAddress?.addressText}
+                          </>
+                        ) : (
+                          <>
+                            <strong>ПВЗ:</strong> {settings.pickupPoint?.address}
+                          </>
+                        )}
                       </div>
                       <div style={{ color: 'var(--text-secondary)', marginTop: '2px' }}>
-                        <strong>Получатель:</strong> {settings.recipient?.name} ({settings.recipient?.phone})
+                        <strong>Получатель:</strong> {settings.recipient?.name} ({settings.recipient?.phone}) ·{' '}
+                        <strong>Оплата:</strong> Авито Кошелёк
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: '6px' }}>
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        style={{ padding: '4px 8px', fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px' }}
-                        onClick={() => setShowPvzMapModal(true)}
-                      >
-                        <MapPin size={12} />
-                        Карта
-                      </button>
+                      {settings.pvzMode === 'auto' ? (
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{
+                            padding: '4px 8px',
+                            fontSize: '11px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '4px'
+                          }}
+                          onClick={() => {
+                            setShowScheduleModal(false);
+                            openAddressPage(false);
+                          }}
+                        >
+                          <Navigation size={12} />
+                          Адрес
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          style={{
+                            padding: '4px 8px',
+                            fontSize: '11px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '4px'
+                          }}
+                          onClick={() => setShowPvzMapModal(true)}
+                        >
+                          <MapPin size={12} />
+                          Карта
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn-secondary"
@@ -999,6 +1587,7 @@ export default function App() {
                       onChange={(e) => {
                         setItemUrl(e.target.value);
                         setItemCheckError('');
+                        setCheckedItem(null);
                       }}
                       required
                     />
@@ -1008,16 +1597,11 @@ export default function App() {
                       onClick={() => handleCheckItem()}
                       disabled={checkingUrl || !itemUrl}
                     >
-                      {checkingUrl ? (
-                        <RefreshCw size={14} className="spin" />
-                      ) : (
-                        'Проверить'
-                      )}
+                      {checkingUrl ? <RefreshCw size={14} className="spin" /> : 'Проверить'}
                     </button>
                   </div>
                 </div>
 
-                {/* Error Banner */}
                 {itemCheckError && (
                   <div className="alert-banner error">
                     <ShieldAlert size={16} />
@@ -1025,37 +1609,42 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Checked Item Preview */}
                 {checkedItem && (
                   <div className="item-preview-card">
-                    {checkedItem.image && (
-                      <img
-                        src={checkedItem.image}
-                        alt="Preview"
-                        className="preview-thumb"
-                      />
-                    )}
+                    <ItemImage
+                      key={checkedItem.image || checkedItem.url}
+                      src={checkedItem.image}
+                      alt="Preview"
+                      className="preview-thumb"
+                    />
                     <div className="preview-details">
                       <div className="preview-title">{checkedItem.title}</div>
                       <div className="preview-price">{checkedItem.priceText}</div>
-                      <div style={{ fontSize: '12px', color: 'var(--status-payment)', marginTop: '4px' }}>
-                        ✓ Авито Доставка поддерживается
-                      </div>
+                      {checkedItem.noStock ? (
+                        <div style={{ fontSize: '12px', color: '#e3b341', marginTop: '4px' }}>
+                          ⚠️ Товара сейчас нет в наличии — задачу можно создать, в момент старта будет дожим до 10 сек.
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: '12px', color: 'var(--status-payment)', marginTop: '4px' }}>
+                          ✓ Авито Доставка поддерживается
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
 
                 <div className="form-group">
-                  <label className="form-label">Дата и время автозакупки</label>
+                  <label className="form-label">Дата и время автозакупки (с секундами)</label>
                   <input
                     type="datetime-local"
+                    step="1"
                     className="form-input"
                     value={scheduledAt}
                     onChange={(e) => setScheduledAt(e.target.value)}
                     required
                   />
                   <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
-                    В указанное время сервис автоматически запустит процедуру покупки.
+                    За 8 секунд до старта приложение прогреет TLS-соединение, а в заданную секунду начнёт оформление.
                   </span>
                 </div>
               </div>
@@ -1108,28 +1697,18 @@ export default function App() {
                     type="url"
                     className="form-input"
                     value={editingTask.url}
-                    onChange={(e) =>
-                      setEditingTask({ ...editingTask, url: e.target.value })
-                    }
+                    onChange={(e) => setEditingTask({ ...editingTask, url: e.target.value })}
                     required
                   />
                 </div>
 
                 <div className="form-group">
-                  <label className="form-label">Дата и время закупки</label>
+                  <label className="form-label">Дата и время закупки (с секундами)</label>
                   <input
                     type="datetime-local"
+                    step="1"
                     className="form-input"
-                    value={
-                      editingTask.scheduledAt
-                        ? new Date(
-                            new Date(editingTask.scheduledAt).getTime() -
-                              new Date(editingTask.scheduledAt).getTimezoneOffset() * 60000
-                          )
-                            .toISOString()
-                            .slice(0, 16)
-                        : ''
-                    }
+                    value={editingTask.scheduledAt || ''}
                     onChange={(e) =>
                       setEditingTask({ ...editingTask, scheduledAt: e.target.value })
                     }
@@ -1155,7 +1734,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Modal: Login — one button, the backend browser handles captcha and SMS */}
+      {/* Modal: Login */}
       {showLoginModal && (
         <div className="modal-overlay" onClick={() => setShowLoginModal(false)}>
           <div className="modal-content" onClick={(e) => e.stopPropagation()}>
@@ -1168,8 +1747,8 @@ export default function App() {
 
             <div className="modal-body">
               <p className="auth-hint">
-                Откроется окно Авито. Войдите в аккаунт — пароль, капча и СМС вводятся там. Как только вход
-                подтвердится, окно закроется само, а сервис подхватит сессию.
+                При нажатии на кнопку откроется отдельное окно Авито без сессии. Войдите в аккаунт — после успешного
+                входа окно закроется автоматически.
               </p>
 
               {authState === 'pending' && (
@@ -1224,24 +1803,162 @@ export default function App() {
         </div>
       )}
 
-      {/* Modal: PVZ Map (Requirement 2) */}
+      {/* Modal: PVZ Map */}
       {showPvzMapModal && (
         <PvzYandexMapModal
           initialAddress={settings.pickupPoint?.address}
+          initialPickupPoint={settings.pickupPoint}
           onSelectPvz={(point) => {
-            setSettings((prev) => ({
-              ...prev,
+            const nextSettings = {
+              ...settings,
+              pvzMode: 'manual',
               pickupPoint: {
                 address: point.address,
                 provider: point.provider || 'pochta',
-                terminalNumber: point.terminalNumber || ''
+                terminalNumber: point.terminalNumber || '',
+                ...(typeof point.lat === 'number' && typeof point.lon === 'number'
+                  ? { lat: point.lat, lon: point.lon }
+                  : {})
               }
-            }));
-            setSettingsValid(true);
+            };
+            setSettings(nextSettings);
             setShowPvzMapModal(false);
+            if (!showSettingsModal) {
+              saveSettings(nextSettings)
+                .then((res) => setSettingsValid(!!res?.isValid))
+                .catch((err) => console.error('Failed to persist PVZ from schedule modal:', err));
+            }
           }}
           onClose={() => setShowPvzMapModal(false)}
         />
+      )}
+
+      {/* Modal: Session Expired */}
+      {sessionExpiredMessage && (
+        <div className="modal-overlay" style={{ zIndex: 1100 }}>
+          <div className="modal-content" style={{ maxWidth: '420px' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <AlertTriangle size={18} color="#f85149" />
+                Сессия устарела
+              </h2>
+            </div>
+            <div className="modal-body">
+              <p style={{ margin: 0, fontSize: '14px', lineHeight: 1.5, color: 'var(--text-primary)' }}>
+                {sessionExpiredMessage}
+              </p>
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => setSessionExpiredMessage('')}
+              >
+                Ок
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Confirm Full Wipe & Cache Clear */}
+      {showClearCacheConfirm && (
+        <div className="modal-overlay" style={{ zIndex: 1150 }}>
+          <div className="modal-content" style={{ maxWidth: '460px' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <AlertTriangle size={18} color="#f85149" />
+                Подтверждение очистки данных
+              </h2>
+              {!clearingCache && (
+                <button
+                  type="button"
+                  className="modal-close-btn"
+                  onClick={() => setShowClearCacheConfirm(false)}
+                >
+                  <X size={18} />
+                </button>
+              )}
+            </div>
+            <div className="modal-body" style={{ gap: '12px' }}>
+              <p style={{ margin: 0, fontSize: '14px', lineHeight: 1.5, color: 'var(--text-primary)' }}>
+                Вы действительно хотите очистить кэш и сбросить приложение? Будут <strong>безвозвратно удалены</strong> все данные:
+              </p>
+              <ul style={{ margin: 0, paddingLeft: '20px', fontSize: '13px', lineHeight: 1.6, color: 'var(--text-secondary)' }}>
+                <li>все запланированные и купленные товары (включая историю заказов);</li>
+                <li>настройки получателя, адреса доставки и выбранный ПВЗ;</li>
+                <li>авторизация в аккаунте Авито (потребуется повторный вход);</li>
+                <li>список прокси-серверов, режим прокси и результаты проверки;</li>
+                <li>кэш браузера, карты ПВЗ и все файлы логов работы приложения.</li>
+              </ul>
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setShowClearCacheConfirm(false)}
+                disabled={clearingCache}
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                className="btn-danger"
+                onClick={handleClearCache}
+                disabled={clearingCache}
+                style={{ padding: '9px 16px', fontWeight: 600 }}
+              >
+                {clearingCache ? (
+                  <>
+                    <RefreshCw size={14} className="spin" />
+                    Удаление...
+                  </>
+                ) : (
+                  <>
+                    <Trash2 size={14} />
+                    Удалить всё
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Mandatory Restart After Cache Clear (non-dismissible) */}
+      {showRestartModal && (
+        <div className="modal-overlay" style={{ zIndex: 1200 }}>
+          <div className="modal-content" style={{ maxWidth: '430px' }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <RefreshCw size={18} color="#58a6ff" />
+                Требуется перезапуск
+              </h2>
+            </div>
+            <div className="modal-body">
+              <p style={{ margin: 0, fontSize: '14px', lineHeight: 1.5, color: 'var(--text-primary)' }}>
+                Все данные, настройки, задачи, логи и кэш приложения успешно удалены. Для продолжения работы необходимо перезапустить приложение.
+              </p>
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={handleRestartApp}
+                disabled={restartingApp}
+              >
+                {restartingApp ? (
+                  <>
+                    <RefreshCw size={15} className="spin" />
+                    Перезапуск...
+                  </>
+                ) : (
+                  'Перезапустить приложение'
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

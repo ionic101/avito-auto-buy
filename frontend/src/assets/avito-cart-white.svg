@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="43 -5 178 178" width="256" height="256">
+  <!-- Speed pills -->
+  <rect x="44" y="47" width="38" height="15" rx="7.5" fill="#965EEB"/>
+  <rect x="52" y="77" width="35" height="14.5" rx="7.25" fill="#04E061"/>
+  <rect x="64" y="105" width="28" height="15" rx="7.5" fill="#FF4053"/>
+
+  <!-- White Cart -->
+  <path d="M 80 18
+           H 97
+           C 105 18 110 23 111 31
+           L 112 35
+           H 211
+           C 219 35 224 41 221 49
+           L 202 108
+           C 199 116 193 120 185 120
+           H 117
+           C 109 120 104 115 103 107
+           L 94 34
+           H 80
+           C 75 34 72 30.5 72 26
+           C 72 21.5 75 18 80 18 Z"
+        fill="#FFFFFF"/>
+
+  <!-- Wheels -->
+  <circle cx="126" cy="138" r="12" fill="#FFFFFF"/>
+  <circle cx="175" cy="138" r="12" fill="#FFFFFF"/>
+
+  <!-- 1:1 Avito circles inside basket -->
+  <circle cx="144.31" cy="57.97" r="7.52" fill="#965EEB"/>
+  <circle cx="170.99" cy="62.52" r="16.49" fill="#00AAFF"/>
+  <circle cx="140.37" cy="88.68" r="20.30" fill="#04E061"/>
+  <circle cx="175.72" cy="94.19" r="12.21" fill="#FF4053"/>
+</svg>

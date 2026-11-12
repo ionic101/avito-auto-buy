@@ -4,18 +4,25 @@ frontend/node_modules/
 
 # build output
 frontend/dist/
-
-# browser profile with the logged-in Avito session
-chrome_data/
+src-tauri/target/
 
 # runtime state and secrets
 avito_session.json
 settings.json
 tasks.json
+proxy_state.json
 cookies.txt
 sms.txt
 .env
+.env.*
 *.log
+*.pem
+*.key
+*.pfx
+*.crt
+
+# agent notes
+.agent/
 
 # local artefacts
 shots/
