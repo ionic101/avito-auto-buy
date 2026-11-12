@@ -6,7 +6,8 @@
     "build:frontend": "cd frontend && npm run build",
     "tauri": "tauri",
     "tauri:dev": "powershell -NoProfile -Command \"$env:PATH = 'C:\\Users\\ionic101\\.cargo\\bin;C:\\Users\\ionic101\\AppData\\Local\\bin\\NASM;C:\\Program Files\\LLVM\\bin;C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin;' + $env:PATH; $env:LIBCLANG_PATH = 'C:\\Program Files\\LLVM\\bin'; npx tauri dev\"",
-    "tauri:build": "powershell -NoProfile -Command \"$env:PATH = 'C:\\Users\\ionic101\\.cargo\\bin;C:\\Users\\ionic101\\AppData\\Local\\bin\\NASM;C:\\Program Files\\LLVM\\bin;C:\\Program Files (x86)\\Microsoft Visual Studio\\2022\\BuildTools\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin;' + $env:PATH; $env:LIBCLANG_PATH = 'C:\\Program Files\\LLVM\\bin'; npx tauri build\""
+    "tauri:build": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/build.ps1",
+    "build": "npm run tauri:build"
   },
   "keywords": [],
   "author": "",

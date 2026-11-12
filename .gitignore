@@ -3,9 +3,9 @@ node_modules/
 frontend/node_modules/
 
 # build output
+build/
 frontend/dist/
 src-tauri/target/
-
 # runtime state and secrets
 avito_session.json
 settings.json
