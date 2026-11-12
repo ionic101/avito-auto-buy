@@ -138,23 +138,13 @@ impl Storage {
     }
 
     pub fn wipe_all(&self) {
-        for path in [
-            self.tasks_path(),
-            self.settings_path(),
-            self.session_path(),
-            self.proxy_state_path(),
-            self.data_dir.join("app.log.1"),
-        ] {
-            let _ = fs::remove_file(path);
-        }
         if let Ok(entries) = fs::read_dir(&self.data_dir) {
             for entry in entries.flatten() {
                 let p = entry.path();
-                if p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.ends_with(".tmp"))
-                {
-                    let _ = fs::remove_file(p);
+                if p.is_dir() {
+                    let _ = fs::remove_dir_all(&p);
+                } else {
+                    let _ = fs::remove_file(&p);
                 }
             }
         }
@@ -183,6 +173,9 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let storage = Storage { data_dir: dir.clone() };
 
+        fs::create_dir_all(dir.join("legacy_cache")).unwrap();
+        fs::write(dir.join("legacy_cache").join("sub.bin"), "bin").unwrap();
+
         for name in [
             "tasks.json",
             "settings.json",
@@ -196,6 +189,7 @@ mod tests {
 
         storage.wipe_all();
 
+        assert!(!dir.join("legacy_cache").exists(), "legacy_cache folder should be removed");
         for name in [
             "tasks.json",
             "settings.json",
