@@ -16,7 +16,7 @@ use crate::auth::AuthManager;
 use crate::avito_client::AvitoClient;
 use crate::models::{
     AppBootstrapPayload, AuthStatusPayload, AvitoAddressListResponse, GeocodeResult, ItemInfo,
-    ProxyMode, ProxyStats, PvzInfo, PvzPoint, Settings, Task,
+    ProxyMode, ProxyStats, PvzInfo, PvzMode, PvzPoint, Settings, Task,
 };
 use crate::proxy::ProxyManager;
 use crate::pvz::PvzService;
@@ -86,8 +86,19 @@ async fn verify_avito_session(state: State<'_, AppState>) -> Result<AuthStatusPa
 #[tauri::command]
 async fn save_settings(
     state: State<'_, AppState>,
-    settings: Settings,
+    mut settings: Settings,
 ) -> Result<serde_json::Value, String> {
+    if settings.pvz_mode == PvzMode::Auto
+        && settings.delivery_address.id.is_none()
+        && settings.delivery_address.address_text.trim().is_empty()
+    {
+        if let Ok(addrs) = state.avito.list_addresses().await {
+            if let Some(def) = addrs.list.iter().find(|a| a.is_default).or_else(|| addrs.list.first()) {
+                settings.delivery_address.id = Some(def.id);
+                settings.delivery_address.address_text = def.full_text.clone();
+            }
+        }
+    }
     let saved = state.scheduler.save_settings(settings).await?;
     Ok(serde_json::json!({
         "settings": &saved,

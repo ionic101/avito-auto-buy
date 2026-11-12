@@ -93,17 +93,24 @@ where
     // Resolve userAddressId ahead of quote only if Auto mode was saved with text and no ID.
     let mut resolved_address_id = settings.delivery_address.id;
     if settings.pvz_mode == PvzMode::Auto && resolved_address_id.is_none() {
-        let target_text = settings.delivery_address.address_text.trim().to_lowercase();
-        if !target_text.is_empty() {
-            if let Ok(addrs) = avito.list_addresses().await {
-                resolved_address_id = addrs
+        if let Ok(addrs) = avito.list_addresses().await {
+            let target_text = settings.delivery_address.address_text.trim().to_lowercase();
+            resolved_address_id = if !target_text.is_empty() {
+                addrs
                     .list
                     .iter()
                     .find(|a| a.full_text.to_lowercase() == target_text)
                     .or_else(|| addrs.list.iter().find(|a| a.is_default))
                     .or_else(|| addrs.list.first())
-                    .map(|a| a.id);
-            }
+                    .map(|a| a.id)
+            } else {
+                addrs
+                    .list
+                    .iter()
+                    .find(|a| a.is_default)
+                    .or_else(|| addrs.list.first())
+                    .map(|a| a.id)
+            };
         }
     }
 

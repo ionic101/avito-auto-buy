@@ -51,6 +51,7 @@ import {
   openExternalUrl,
   clearAppCache,
   restartApp,
+  listAvitoAddresses,
   writeClientLog,
   subscribeEvents
 } from './api';
@@ -229,6 +230,26 @@ export default function App() {
             deliveryAddress: { ...DEFAULT_SETTINGS.deliveryAddress, ...data.settings.deliveryAddress }
           });
           setSettingsValid(!!data.settingsValid);
+          if (
+            data.authenticated &&
+            data.user &&
+            !data.settings?.deliveryAddress?.id &&
+            !data.settings?.deliveryAddress?.addressText?.trim()
+          ) {
+            listAvitoAddresses()
+              .then((res) => {
+                if (disposed) return;
+                const list = res?.list || [];
+                const def = list.find((a) => a.isDefault) || list[0];
+                if (def) {
+                  setSettings((prev) => {
+                    if (prev.deliveryAddress?.id || prev.deliveryAddress?.addressText?.trim()) return prev;
+                    return { ...prev, deliveryAddress: { id: def.id, addressText: def.fullText } };
+                  });
+                }
+              })
+              .catch(() => {});
+          }
         }
         if (data.logPath) setLogPath(data.logPath);
         if (data.proxyStats) {
@@ -249,6 +270,18 @@ export default function App() {
             setSession({ user: payload.user });
             setShowLoginModal(false);
             setSessionExpiredMessage('');
+            listAvitoAddresses()
+              .then((res) => {
+                const list = res?.list || [];
+                const def = list.find((a) => a.isDefault) || list[0];
+                if (def) {
+                  setSettings((prev) => {
+                    if (prev.deliveryAddress?.id || prev.deliveryAddress?.addressText?.trim()) return prev;
+                    return { ...prev, deliveryAddress: { id: def.id, addressText: def.fullText } };
+                  });
+                }
+              })
+              .catch(() => {});
           } else if (payload.state === 'idle' && !payload.user) {
             setSession(null);
             if (payload.expired) {
@@ -339,25 +372,73 @@ export default function App() {
     };
   }, []);
 
+  async function syncDefaultDeliveryAddressIfMissing() {
+    if (!session?.user) return null;
+    if (settings.deliveryAddress?.id || settings.deliveryAddress?.addressText?.trim()) {
+      return settings.deliveryAddress;
+    }
+    try {
+      const res = await listAvitoAddresses();
+      const list = res?.list || [];
+      const def = list.find((a) => a.isDefault) || list[0];
+      if (def) {
+        const addr = { id: def.id, addressText: def.fullText };
+        setSettings((prev) => {
+          if (prev.deliveryAddress?.id || prev.deliveryAddress?.addressText?.trim()) return prev;
+          return { ...prev, deliveryAddress: addr };
+        });
+        return addr;
+      }
+    } catch (err) {
+      console.warn('Auto-resolve Avito address failed:', err);
+    }
+    return null;
+  }
+
+  function openSettingsModal() {
+    setSettingsErrorMsg('');
+    setSettingsSaveMsg('');
+    setShowSettingsModal(true);
+    if (settings.pvzMode === 'auto') {
+      syncDefaultDeliveryAddressIfMissing();
+    }
+  }
+
   async function handleSaveSettings(e) {
     e.preventDefault();
     setSettingsErrorMsg('');
     setSettingsSaveMsg('');
-    if (settings.pvzMode === 'manual' && !settings.pickupPoint?.address?.trim()) {
+
+    let currentSettings = { ...settings };
+    if (
+      currentSettings.pvzMode === 'auto' &&
+      !currentSettings.deliveryAddress?.id &&
+      !currentSettings.deliveryAddress?.addressText?.trim()
+    ) {
+      const resolvedAddr = await syncDefaultDeliveryAddressIfMissing();
+      if (resolvedAddr) {
+        currentSettings = {
+          ...currentSettings,
+          deliveryAddress: resolvedAddr
+        };
+      }
+    }
+
+    if (currentSettings.pvzMode === 'manual' && !currentSettings.pickupPoint?.address?.trim()) {
       setSettingsErrorMsg('Выберите пункт выдачи на карте.');
       return;
     }
     if (
-      settings.pvzMode === 'auto' &&
-      !settings.deliveryAddress?.id &&
-      !settings.deliveryAddress?.addressText?.trim()
+      currentSettings.pvzMode === 'auto' &&
+      !currentSettings.deliveryAddress?.id &&
+      !currentSettings.deliveryAddress?.addressText?.trim()
     ) {
       setSettingsErrorMsg('Для автовыбора ПВЗ укажите ваш адрес доставки.');
       return;
     }
     setSavingSettings(true);
     try {
-      const res = await saveSettings(settings);
+      const res = await saveSettings(currentSettings);
       setSettingsValid(!!res.isValid);
       setSettingsSaveMsg('Настройки успешно сохранены!');
       setTimeout(() => {
@@ -702,7 +783,7 @@ export default function App() {
           {/* Settings Button */}
           <button
             className="btn-settings-header"
-            onClick={() => setShowSettingsModal(true)}
+            onClick={openSettingsModal}
             title="Настройки получателя и пункта выдачи"
           >
             <Settings size={16} />
@@ -1312,7 +1393,8 @@ export default function App() {
                       className={`pvz-mode-btn ${settings.pvzMode === 'auto' ? 'active' : ''}`}
                       onClick={() => {
                         setSettingsErrorMsg('');
-                        setSettings({ ...settings, pvzMode: 'auto' });
+                        setSettings((prev) => ({ ...prev, pvzMode: 'auto' }));
+                        syncDefaultDeliveryAddressIfMissing();
                       }}
                     >
                       <Navigation size={15} />

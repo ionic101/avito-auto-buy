@@ -49,6 +49,19 @@ export default function AddressSettingsPage({
       const nextList = res.list || [];
       setAddresses(nextList);
       setGeoSessionId(res.geoSessionId || '');
+      if (
+        !selectedAddress?.id &&
+        !selectedAddress?.addressText?.trim() &&
+        nextList.length > 0
+      ) {
+        const defaultItem = nextList.find((a) => a.isDefault) || nextList[0];
+        if (defaultItem) {
+          await onSelectAddress({
+            id: defaultItem.id,
+            addressText: defaultItem.fullText
+          });
+        }
+      }
       return nextList;
     } catch (err) {
       setListError(typeof err === 'string' ? err : err?.message || 'Не удалось загрузить адреса Авито');
@@ -64,9 +77,23 @@ export default function AddressSettingsPage({
     listAvitoAddresses()
       .then((res) => {
         if (!active) return;
-        setAddresses(res.list || []);
+        const nextList = res.list || [];
+        setAddresses(nextList);
         setGeoSessionId(res.geoSessionId || '');
         setListError('');
+        if (
+          !selectedAddress?.id &&
+          !selectedAddress?.addressText?.trim() &&
+          nextList.length > 0
+        ) {
+          const defaultItem = nextList.find((a) => a.isDefault) || nextList[0];
+          if (defaultItem) {
+            onSelectAddress({
+              id: defaultItem.id,
+              addressText: defaultItem.fullText
+            });
+          }
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -76,7 +103,6 @@ export default function AddressSettingsPage({
       active = false;
     };
   }, [authenticated]);
-
   async function handleSelectAddress(item) {
     if (selectingId !== null) return;
     setSelectingId(item.id);
@@ -134,10 +160,27 @@ export default function AddressSettingsPage({
     }
   }
 
+  async function handleBack() {
+    if (
+      !selectedAddress?.id &&
+      !selectedAddress?.addressText?.trim() &&
+      addresses.length > 0
+    ) {
+      const defaultItem = addresses.find((a) => a.isDefault) || addresses[0];
+      if (defaultItem) {
+        await onSelectAddress({
+          id: defaultItem.id,
+          addressText: defaultItem.fullText
+        });
+      }
+    }
+    onBack();
+  }
+
   return (
     <div className="address-page">
       <div className="address-page-header">
-        <button type="button" className="btn-secondary" onClick={onBack}>
+        <button type="button" className="btn-secondary" onClick={handleBack}>
           <ArrowLeft size={16} />
           Назад к настройкам
         </button>
