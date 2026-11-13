@@ -176,6 +176,8 @@ export default function App() {
   const [showRestartModal, setShowRestartModal] = useState(false);
   const [restartingApp, setRestartingApp] = useState(false);
   const [showClearCacheConfirm, setShowClearCacheConfirm] = useState(false);
+  const [appVersion, setAppVersion] = useState('1.1.0');
+  const [gitHash, setGitHash] = useState('');
   const authStateRef = useRef('idle');
   const showProxyModalRef = useRef(false);
 
@@ -252,6 +254,8 @@ export default function App() {
           }
         }
         if (data.logPath) setLogPath(data.logPath);
+        if (data.appVersion) setAppVersion(data.appVersion);
+        if (data.gitHash) setGitHash(data.gitHash);
         if (data.proxyStats) {
           setProxyStats(data.proxyStats);
           setProxyModeDraft(data.proxyStats.mode || 'hybrid');
@@ -750,6 +754,12 @@ export default function App() {
           <div className="brand-text">
             AvitoAutoBuy
           </div>
+          <span
+            className="brand-version"
+            title={`Версия ${appVersion}${gitHash ? ` (${gitHash})` : ''}`}
+          >
+            v{appVersion}
+          </span>
         </div>
 
         <div className="header-right">
@@ -1518,24 +1528,29 @@ export default function App() {
                 )}
               </div>
 
-              <div className="modal-footer">
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => setShowSettingsModal(false)}
-                >
-                  Отмена
-                </button>
-                <button type="submit" className="btn-primary" disabled={savingSettings}>
-                  {savingSettings ? (
-                    <>
-                      <RefreshCw size={16} className="spin" />
-                      Сохранение...
-                    </>
-                  ) : (
-                    'Сохранить настройки'
-                  )}
-                </button>
+              <div className="modal-footer" style={{ justifyContent: 'space-between' }}>
+                <span className="settings-version-tag">
+                  AvitoAutoBuy v{appVersion}{gitHash ? ` (${gitHash})` : ''}
+                </span>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => setShowSettingsModal(false)}
+                  >
+                    Отмена
+                  </button>
+                  <button type="submit" className="btn-primary" disabled={savingSettings}>
+                    {savingSettings ? (
+                      <>
+                        <RefreshCw size={16} className="spin" />
+                        Сохранение...
+                      </>
+                    ) : (
+                      'Сохранить настройки'
+                    )}
+                  </button>
+                </div>
               </div>
             </form>
           </div>

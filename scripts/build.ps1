@@ -10,6 +10,9 @@ $env:LIBCLANG_PATH = 'C:\Program Files\LLVM\bin'
 $rootDir = Split-Path -Parent $PSScriptRoot
 Set-Location $rootDir
 
+Write-Host "==> Cleaning stale release bundles..." -ForegroundColor Cyan
+Remove-Item (Join-Path $rootDir "src-tauri\target\release\bundle") -Recurse -Force -ErrorAction SilentlyContinue
+
 Write-Host "==> Starting Tauri v2 build..." -ForegroundColor Cyan
 & npx tauri build
 if ($LASTEXITCODE -ne 0) {

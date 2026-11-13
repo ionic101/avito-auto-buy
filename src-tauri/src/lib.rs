@@ -51,6 +51,8 @@ async fn get_bootstrap(state: State<'_, AppState>) -> Result<AppBootstrapPayload
         data_dir: state.storage.data_dir.display().to_string(),
         log_path: logger::current_log_path()
             .unwrap_or_else(|| state.storage.data_dir.join("app.log").display().to_string()),
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        git_hash: option_env!("APP_GIT_HASH").unwrap_or("").to_string(),
     })
 }
 

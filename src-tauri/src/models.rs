@@ -343,6 +343,10 @@ pub struct AppBootstrapPayload {
     pub proxy_stats: ProxyStats,
     pub data_dir: String,
     pub log_path: String,
+    #[serde(default)]
+    pub app_version: String,
+    #[serde(default)]
+    pub git_hash: String,
 }
 
 #[cfg(test)]
