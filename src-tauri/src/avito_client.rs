@@ -1415,7 +1415,7 @@ pub(crate) fn parse_avito_item_html(url: &str, html: &str, via_proxy: Option<Str
     let mut ssr_delivery = false;
     let mut ssr_reserved = false;
     let mut ssr_deleted = false;
-
+    let mut queue_id: Option<String> = None;
     // 1. Extract SSR __staticRouterHydrationData
     if let Ok(re) = Regex::new(r#"window\.__staticRouterHydrationData\s*=\s*JSON\.parse\(("[\s\S]*?")\)\s*;?"#) {
         if let Some(caps) = re.captures(html) {
@@ -1461,12 +1461,31 @@ pub(crate) fn parse_avito_item_html(url: &str, html: &str, via_proxy: Option<Str
                                         .and_then(|v| v.as_bool())
                                         .unwrap_or(false);
                                     image = extract_ssr_primary_image(bi, item);
+                                    if let Some(sd) = bi.get("safeDealDesktop").or_else(|| val.get("safeDealDesktop")) {
+                                        if let Some(mq) = sd.get("modalUserQueueConfig").or_else(|| bi.get("modalUserQueueConfig")) {
+                                            if mq.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                                if let Some(u) = mq.get("uuid").and_then(|v| v.as_str()) {
+                                                    if !u.trim().is_empty() {
+                                                        queue_id = Some(u.trim().to_string());
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 break;
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if queue_id.is_none() {
+        if let Ok(re) = Regex::new(r#""modalUserQueueConfig"\s*:\s*\{[^}]*?"uuid"\s*:\s*"([a-f0-9-]{36})""#) {
+            if let Some(caps) = re.captures(html) {
+                queue_id = Some(caps[1].to_string());
             }
         }
     }
@@ -1600,6 +1619,7 @@ pub(crate) fn parse_avito_item_html(url: &str, html: &str, via_proxy: Option<Str
         no_stock,
         not_found,
         via_proxy,
+        queue_id,
     }
 }
 

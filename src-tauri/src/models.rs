@@ -208,6 +208,8 @@ pub struct ItemInfo {
     pub not_found: bool,
     #[serde(default)]
     pub via_proxy: Option<String>,
+    #[serde(default)]
+    pub queue_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

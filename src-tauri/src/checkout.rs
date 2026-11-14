@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use wreq::Method;
-
 use crate::avito_client::{extract_item_id, AvitoClient};
 use crate::models::{PvzAutoCriterion, PvzMode, Settings, Task};
 
@@ -113,6 +113,12 @@ where
             };
         }
     }
+    // Step 0: Virtual Queue. If the item has an active queue, wait in the queue first.
+    if let Ok(item_info) = avito.check_item(&task.url).await {
+        if let Some(qid) = item_info.queue_id.filter(|s| !s.trim().is_empty()) {
+            wait_in_virtual_queue(avito, &qid, item_id, &task.url, &mut log_fn).await?;
+        }
+    }
 
     let initial_payload = build_checkout_payload(
         item_id,
@@ -130,6 +136,23 @@ where
     loop {
         attempt += 1;
         let resp = send_checkout_quote(avito, &task.url, &initial_payload).await;
+
+        if let Ok(http) = &resp {
+            if let Some(qid) = extract_queue_id_from_body(&http.body) {
+                wait_in_virtual_queue(avito, &qid, item_id, &task.url, &mut log_fn).await?;
+                continue;
+            }
+            if (http.status == 400 || http.status == 403 || http.status == 409 || http.status == 429)
+                && (http.body.contains("queue") || http.body.contains("очеред") || http.body.contains("waiting"))
+            {
+                if let Ok(fresh_info) = avito.check_item(&task.url).await {
+                    if let Some(qid) = fresh_info.queue_id {
+                        wait_in_virtual_queue(avito, &qid, item_id, &task.url, &mut log_fn).await?;
+                        continue;
+                    }
+                }
+            }
+        }
 
         let retry_reason: String = match resp {
             Ok(http) => {
@@ -382,6 +405,10 @@ where
     let first_payload = build_order_payload(&shipment, quoted_total, manual_override);
     let mut res2 = send_order_create(avito, &task.url, &first_payload).await?;
 
+    if let Some(qid) = extract_queue_id_from_body(&res2.body) {
+        wait_in_virtual_queue(avito, &qid, item_id, &task.url, &mut log_fn).await?;
+        res2 = send_order_create(avito, &task.url, &first_payload).await?;
+    }
     if res2.status == 401 {
         return Err("Сессия Авито истекла (HTTP 401). Войдите в аккаунт заново.".to_string());
     }
@@ -1246,6 +1273,230 @@ pub(crate) fn extract_query_param(url_str: &str, key: &str) -> Option<String> {
         .find(|(k, v)| k == key && !v.trim().is_empty())
         .map(|(_, v)| v.into_owned())
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueStatusResponse {
+    pub success: Option<QueueStatusSuccess>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueStatusSuccess {
+    pub status: String,
+    #[serde(default = "default_queue_poll_interval")]
+    pub polling_interval_sec: u64,
+    pub content: Option<QueueContent>,
+}
+
+fn default_queue_poll_interval() -> u64 {
+    5
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueContent {
+    pub title: Option<QueueTextWrapper>,
+    pub description: Option<QueueTextWrapper>,
+    pub button: Option<QueueButtonWrapper>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueTextWrapper {
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueButtonWrapper {
+    pub title: Option<QueueTextWrapper>,
+    pub url: Option<String>,
+}
+
+pub(crate) fn extract_queue_id_from_body(body: &str) -> Option<String> {
+    if let Ok(re) = Regex::new(r#""modalUserQueueConfig"\s*:\s*\{[^}]*?"uuid"\s*:\s*"([a-f0-9-]{36})""#) {
+        if let Some(caps) = re.captures(body) {
+            return Some(caps[1].to_string());
+        }
+    }
+    if let Ok(re) = Regex::new(r#""queueId"\s*:\s*"([a-f0-9-]{36})""#) {
+        if let Some(caps) = re.captures(body) {
+            return Some(caps[1].to_string());
+        }
+    }
+    if let Ok(re) = Regex::new(r#"/queue/([a-f0-9-]{36})"#) {
+        if let Some(caps) = re.captures(body) {
+            return Some(caps[1].to_string());
+        }
+    }
+    None
+}
+
+pub async fn wait_in_virtual_queue<F>(
+    avito: &Arc<AvitoClient>,
+    queue_id: &str,
+    item_id: i64,
+    referer: &str,
+    mut log_fn: F,
+) -> Result<(), String>
+where
+    F: FnMut(String),
+{
+    log_fn(format!(
+        "[Очередь] Обнаружена виртуальная очередь Авито (ID: {queue_id}). Встаём в очередь..."
+    ));
+
+    let poll_payload = serde_json::json!({
+        "itemIdsWithQuantity": [
+            { "itemId": item_id, "quantity": 1 }
+        ]
+    });
+
+    let queue_url = format!("https://www.avito.ru/web/2/queue/{queue_id}/status");
+    let switch_url = format!("https://www.avito.ru/web/1/queue/{queue_id}/switch");
+
+    let deadline = Instant::now() + Duration::from_secs(600); // 10 minutes maximum queue timeout
+    let mut attempt: usize = 0;
+    let mut consecutive_errors: usize = 0;
+
+    loop {
+        if Instant::now() > deadline {
+            return Err("Превышено максимальное время ожидания в очереди (10 мин)".to_string());
+        }
+
+        attempt += 1;
+        let resp = avito
+            .send_avito_request(
+                Method::POST,
+                &queue_url,
+                &[
+                    ("Accept", "application/json, text/plain, */*"),
+                    ("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8"),
+                    ("Content-Type", "application/json"),
+                    ("Origin", "https://www.avito.ru"),
+                    ("Referer", referer),
+                    ("Sec-Fetch-Dest", "empty"),
+                    ("Sec-Fetch-Mode", "cors"),
+                    ("Sec-Fetch-Site", "same-origin"),
+                ],
+                Some(&poll_payload),
+                15,
+            )
+            .await;
+
+        match resp {
+            Ok(http) => {
+                if http.status == 401 {
+                    return Err("Сессия Авито истекла во время очереди (HTTP 401)".to_string());
+                }
+                if http.status == 429 || http.status == 439 {
+                    return Err(format!(
+                        "Авито временно ограничил запросы (HTTP {}) во время очереди",
+                        http.status
+                    ));
+                }
+
+                if http.status >= 200 && http.status < 300 {
+                    consecutive_errors = 0;
+                    if let Ok(parsed) = serde_json::from_str::<QueueStatusResponse>(&http.body) {
+                        if let Some(success) = parsed.success {
+                            let status = success.status.as_str();
+                            let title = success
+                                .content
+                                .as_ref()
+                                .and_then(|c| c.title.as_ref())
+                                .and_then(|t| t.text.as_deref())
+                                .unwrap_or("");
+                            let desc = success
+                                .content
+                                .as_ref()
+                                .and_then(|c| c.description.as_ref())
+                                .and_then(|t| t.text.as_deref())
+                                .unwrap_or("");
+
+                            match status {
+                                "passedQueue" => {
+                                    log_fn(format!(
+                                        "[Очередь] Очередь успешно пройдена (попыток: {attempt})! Переходим к моментальной покупке..."
+                                    ));
+                                    return Ok(());
+                                }
+                                "inQueueOos" => {
+                                    let msg = if !desc.is_empty() {
+                                        desc.to_string()
+                                    } else {
+                                        "Товар раскупили".to_string()
+                                    };
+                                    log_fn(format!("[Очередь] Товар раскупили, пока вы стояли в очереди: {msg}"));
+                                    return Err(format!("Товар раскупили в виртуальной очереди (inQueueOos): {msg}"));
+                                }
+                                "inQueueAlreadyPurchased" => {
+                                    log_fn("[Очередь] Товар уже куплен (inQueueAlreadyPurchased)".to_string());
+                                    return Err("Товар уже приобретен (inQueueAlreadyPurchased)".to_string());
+                                }
+                                "inQueueInOtherQueue" => {
+                                    log_fn(format!(
+                                        "[Очередь] Обнаружена другая активная очередь. Переключаемся на этот товар (ID: {queue_id})..."
+                                    ));
+                                    let _ = avito
+                                        .send_avito_request(
+                                            Method::POST,
+                                            &switch_url,
+                                            &[
+                                                ("Accept", "application/json, text/plain, */*"),
+                                                ("Content-Type", "application/json"),
+                                                ("Origin", "https://www.avito.ru"),
+                                                ("Referer", referer),
+                                            ],
+                                            Some(&poll_payload),
+                                            15,
+                                        )
+                                        .await;
+                                }
+                                "inQueue" | "inQueueLowPurchaseChance" | _ => {
+                                    let status_desc = if status == "inQueueLowPurchaseChance" {
+                                        "перед вами много покупателей"
+                                    } else {
+                                        "ждём вашего места"
+                                    };
+                                    let title_snippet = if !title.is_empty() {
+                                        title
+                                    } else {
+                                        "В очереди"
+                                    };
+                                    log_fn(format!(
+                                        "[Очередь] Ожидание (#{attempt}): {title_snippet} ({status_desc})..."
+                                    ));
+                                }
+                            }
+
+                            let interval = success.polling_interval_sec.clamp(2, 5);
+                            tokio::time::sleep(Duration::from_secs(interval)).await;
+                            continue;
+                        }
+                    }
+                }
+
+                consecutive_errors += 1;
+                if consecutive_errors >= 4 {
+                    return Err(format!(
+                        "Ошибка опроса статуса очереди (HTTP {}): {}",
+                        http.status,
+                        http.body.chars().take(120).collect::<String>()
+                    ));
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+            Err(net_err) => {
+                consecutive_errors += 1;
+                if consecutive_errors >= 4 {
+                    return Err(format!("Сетевая ошибка при ожидании в очереди: {net_err}"));
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -1334,5 +1585,70 @@ mod tests {
         assert_eq!(fastest["params"]["terminalNumber"], "SPB290");
 
         assert!(select_auto_suggestion(&quote, &PvzAutoCriterion::Default).is_none());
+    }
+    #[test]
+    fn parses_queue_status_responses_and_transitions() {
+        let raw_in_queue = r#"{
+            "success": {
+                "content": {
+                    "title": { "text": "Вы ещё в очереди" },
+                    "description": { "text": "Перед вами много покупателей, товара может не хватить." },
+                    "button": { "title": { "text": "На распродажу" }, "url": "https://avito.ru/all/sale" }
+                },
+                "pollingIntervalSec": 5,
+                "status": "inQueueLowPurchaseChance"
+            }
+        }"#;
+        let parsed: QueueStatusResponse = serde_json::from_str(raw_in_queue).expect("parsed inQueue");
+        let succ = parsed.success.unwrap();
+        assert_eq!(succ.status, "inQueueLowPurchaseChance");
+        assert_eq!(succ.polling_interval_sec, 5);
+        assert_eq!(succ.content.as_ref().unwrap().title.as_ref().unwrap().text.as_deref(), Some("Вы ещё в очереди"));
+
+        let raw_passed = r#"{
+            "success": {
+                "status": "passedQueue",
+                "pollingIntervalSec": 3
+            }
+        }"#;
+        let parsed_passed: QueueStatusResponse = serde_json::from_str(raw_passed).expect("parsed passed");
+        assert_eq!(parsed_passed.success.unwrap().status, "passedQueue");
+
+        let raw_oos = r#"{
+            "success": {
+                "status": "inQueueOos",
+                "content": {
+                    "title": { "text": "Товар раскупили" },
+                    "description": { "text": "Заказ не оформлен. У нас ещё много всего со скидкой" }
+                }
+            }
+        }"#;
+        let parsed_oos: QueueStatusResponse = serde_json::from_str(raw_oos).expect("parsed oos");
+        let oos_succ = parsed_oos.success.unwrap();
+        assert_eq!(oos_succ.status, "inQueueOos");
+        assert_eq!(oos_succ.polling_interval_sec, 5);
+    }
+
+    #[test]
+    fn extracts_queue_id_from_various_payload_formats() {
+        let modal_json = r#"{"safeDealDesktop":{"modalUserQueueConfig":{"enabled":true,"uuid":"00f85ae8-0be2-47d9-b9b7-a04971e23d13"}}}"#;
+        assert_eq!(
+            extract_queue_id_from_body(modal_json).as_deref(),
+            Some("00f85ae8-0be2-47d9-b9b7-a04971e23d13")
+        );
+
+        let direct_queue_id = r#"{"error":"queue_required","queueId":"00f85ae8-0be2-47d9-b9b7-a04971e23d13"}"#;
+        assert_eq!(
+            extract_queue_id_from_body(direct_queue_id).as_deref(),
+            Some("00f85ae8-0be2-47d9-b9b7-a04971e23d13")
+        );
+
+        let path_queue_id = r#"{"redirectURL":"https://www.avito.ru/queue/00f85ae8-0be2-47d9-b9b7-a04971e23d13/wait"}"#;
+        assert_eq!(
+            extract_queue_id_from_body(path_queue_id).as_deref(),
+            Some("00f85ae8-0be2-47d9-b9b7-a04971e23d13")
+        );
+
+        assert!(extract_queue_id_from_body(r#"{"status":"ok"}"#).is_none());
     }
 }
