@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use wreq::Method;
 use crate::avito_client::{extract_item_id, AvitoClient};
 use crate::models::{PvzAutoCriterion, PvzMode, Settings, Task};
+use crate::queue::{QueueCoordinator, QueueTicket};
 
 pub struct PurchaseOutcome {
     pub order_number: String,
@@ -35,6 +36,8 @@ pub async fn execute_purchase<F>(
     avito: &Arc<AvitoClient>,
     task: &Task,
     settings: &Settings,
+    queues: &QueueCoordinator,
+    ticket: Option<QueueTicket>,
     log_fn: F,
 ) -> Result<PurchaseOutcome, PurchaseError>
 where
@@ -46,6 +49,8 @@ where
         avito,
         task,
         settings,
+        queues,
+        ticket,
         log_fn,
         &mut created_order,
         &mut created_amount,
@@ -62,6 +67,8 @@ async fn execute_purchase_inner<F>(
     avito: &Arc<AvitoClient>,
     task: &Task,
     settings: &Settings,
+    queues: &QueueCoordinator,
+    ticket: Option<QueueTicket>,
     mut log_fn: F,
     created_order: &mut Option<String>,
     created_amount: &mut Option<String>,
@@ -113,11 +120,10 @@ where
             };
         }
     }
-    // Step 0: Virtual Queue. If the item has an active queue, wait in the queue first.
-    if let Ok(item_info) = avito.check_item(&task.url).await {
-        if let Some(qid) = item_info.queue_id.filter(|s| !s.trim().is_empty()) {
-            wait_in_virtual_queue(avito, &qid, item_id, &task.url, &mut log_fn).await?;
-        }
+    // Initial registration follows the visible purchase order. All later discoveries
+    // go through the same account-wide queue coordinator.
+    if let Some(ticket) = ticket {
+        ticket.wait().await?;
     }
 
     let initial_payload = build_checkout_payload(
@@ -129,17 +135,23 @@ where
     );
 
     // Step 1: Checkout quote with up to 10s increasing backoff when stock/delivery opens with lag.
-    let deadline = Instant::now() + RETRY_WINDOW;
+    let mut deadline = Instant::now() + RETRY_WINDOW;
+    let mut queue_retries = 0;
     let mut attempt: usize = 0;
     let mut d_quote: serde_json::Value;
 
     loop {
+        if queue_retries >= 3 {
+            return Err("Авито повторно требует очередь после её прохождения. Оформление остановлено".into());
+        }
         attempt += 1;
         let resp = send_checkout_quote(avito, &task.url, &initial_payload).await;
 
         if let Ok(http) = &resp {
             if let Some(qid) = extract_queue_id_from_body(&http.body) {
-                wait_in_virtual_queue(avito, &qid, item_id, &task.url, &mut log_fn).await?;
+                queues.submit(&task.id, &qid, item_id, &task.url, &task.scheduled_at).wait().await?;
+                queue_retries += 1;
+                deadline = Instant::now() + RETRY_WINDOW;
                 continue;
             }
             if (http.status == 400 || http.status == 403 || http.status == 409 || http.status == 429)
@@ -147,7 +159,9 @@ where
             {
                 if let Ok(fresh_info) = avito.check_item(&task.url).await {
                     if let Some(qid) = fresh_info.queue_id {
-                        wait_in_virtual_queue(avito, &qid, item_id, &task.url, &mut log_fn).await?;
+                        queues.submit(&task.id, &qid, item_id, &task.url, &task.scheduled_at).wait().await?;
+                        queue_retries += 1;
+                        deadline = Instant::now() + RETRY_WINDOW;
                         continue;
                     }
                 }
@@ -406,7 +420,7 @@ where
     let mut res2 = send_order_create(avito, &task.url, &first_payload).await?;
 
     if let Some(qid) = extract_queue_id_from_body(&res2.body) {
-        wait_in_virtual_queue(avito, &qid, item_id, &task.url, &mut log_fn).await?;
+        queues.submit(&task.id, &qid, item_id, &task.url, &task.scheduled_at).wait().await?;
         res2 = send_order_create(avito, &task.url, &first_payload).await?;
     }
     if res2.status == 401 {
@@ -469,6 +483,9 @@ where
         });
     *created_order = purchase_id.clone();
     *created_amount = Some(format!("{quoted_total} ₽"));
+    if let Some(id) = &purchase_id {
+        queues.record_order(&task.id, id, quoted_total).await?;
+    }
     let payment_url_raw = d2
         .get("result")
         .and_then(|r| r.get("paymentUrl"))
@@ -848,6 +865,10 @@ where
             if succ_resp.status == 200 {
                 if let Ok(sv) = serde_json::from_str::<serde_json::Value>(&succ_resp.body) {
                     if let Some((ord_id, real_total, is_paid, title)) = extract_order_success_info(&sv) {
+                        // This account-wide endpoint may describe a parallel purchase.
+                        if !purchase_id.as_deref().is_some_and(|id| success_matches_purchase(&sv, id)) {
+                            continue;
+                        }
                         if let Some(id) = ord_id {
                             final_order_number = id;
                         }
@@ -869,8 +890,7 @@ where
     }
 
     if !paid_confirmed {
-        // Redirecting to /order/success?paymentMethodId=8 itself only occurs after wallet status redirect.
-        log_fn("[Оплата] Переход на /order/success выполнен; подробный статус заказа уточняется в «Мои заказы»".to_string());
+        return Err("Заказ создан, но оплата не подтверждена. Проверьте «Мои заказы» на Авито; очередь удерживается до оплаты".into());
     }
 
     let payment_amount = format!("{final_total} ₽");
@@ -1170,10 +1190,16 @@ pub(crate) fn extract_order_success_info(
         .and_then(|v| v.as_str())
         .unwrap_or("");
     let is_paid = status_val.eq_ignore_ascii_case("paid")
-        || status_text.to_lowercase().contains("оплачен")
-        || title.to_lowercase().contains("оплачен");
+        || (status_val.is_empty() && matches!(status_text.trim().to_lowercase().as_str(), "оплачено" | "оплачен"));
 
     Some((order_id, total, is_paid, title))
+}
+
+pub(crate) fn success_matches_purchase(value: &serde_json::Value, purchase_id: &str) -> bool {
+    // purchaseId (600...) and order.id (700...) are distinct identifiers.
+    value.get("success").unwrap_or(value).get("purchaseId")
+        .is_some_and(|id| id.as_str().is_some_and(|s| s == purchase_id)
+            || id.as_i64().is_some_and(|n| n.to_string() == purchase_id))
 }
 
 fn extract_redirect_url(val: &serde_json::Value) -> Option<String> {
@@ -1332,172 +1358,6 @@ pub(crate) fn extract_queue_id_from_body(body: &str) -> Option<String> {
     None
 }
 
-pub async fn wait_in_virtual_queue<F>(
-    avito: &Arc<AvitoClient>,
-    queue_id: &str,
-    item_id: i64,
-    referer: &str,
-    mut log_fn: F,
-) -> Result<(), String>
-where
-    F: FnMut(String),
-{
-    log_fn(format!(
-        "[Очередь] Обнаружена виртуальная очередь Авито (ID: {queue_id}). Встаём в очередь..."
-    ));
-
-    let poll_payload = serde_json::json!({
-        "itemIdsWithQuantity": [
-            { "itemId": item_id, "quantity": 1 }
-        ]
-    });
-
-    let queue_url = format!("https://www.avito.ru/web/2/queue/{queue_id}/status");
-    let switch_url = format!("https://www.avito.ru/web/1/queue/{queue_id}/switch");
-
-    let deadline = Instant::now() + Duration::from_secs(600); // 10 minutes maximum queue timeout
-    let mut attempt: usize = 0;
-    let mut consecutive_errors: usize = 0;
-
-    loop {
-        if Instant::now() > deadline {
-            return Err("Превышено максимальное время ожидания в очереди (10 мин)".to_string());
-        }
-
-        attempt += 1;
-        let resp = avito
-            .send_avito_request(
-                Method::POST,
-                &queue_url,
-                &[
-                    ("Accept", "application/json, text/plain, */*"),
-                    ("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8"),
-                    ("Content-Type", "application/json"),
-                    ("Origin", "https://www.avito.ru"),
-                    ("Referer", referer),
-                    ("Sec-Fetch-Dest", "empty"),
-                    ("Sec-Fetch-Mode", "cors"),
-                    ("Sec-Fetch-Site", "same-origin"),
-                ],
-                Some(&poll_payload),
-                15,
-            )
-            .await;
-
-        match resp {
-            Ok(http) => {
-                if http.status == 401 {
-                    return Err("Сессия Авито истекла во время очереди (HTTP 401)".to_string());
-                }
-                if http.status == 429 || http.status == 439 {
-                    return Err(format!(
-                        "Авито временно ограничил запросы (HTTP {}) во время очереди",
-                        http.status
-                    ));
-                }
-
-                if http.status >= 200 && http.status < 300 {
-                    consecutive_errors = 0;
-                    if let Ok(parsed) = serde_json::from_str::<QueueStatusResponse>(&http.body) {
-                        if let Some(success) = parsed.success {
-                            let status = success.status.as_str();
-                            let title = success
-                                .content
-                                .as_ref()
-                                .and_then(|c| c.title.as_ref())
-                                .and_then(|t| t.text.as_deref())
-                                .unwrap_or("");
-                            let desc = success
-                                .content
-                                .as_ref()
-                                .and_then(|c| c.description.as_ref())
-                                .and_then(|t| t.text.as_deref())
-                                .unwrap_or("");
-
-                            match status {
-                                "passedQueue" => {
-                                    log_fn(format!(
-                                        "[Очередь] Очередь успешно пройдена (попыток: {attempt})! Переходим к моментальной покупке..."
-                                    ));
-                                    return Ok(());
-                                }
-                                "inQueueOos" => {
-                                    let msg = if !desc.is_empty() {
-                                        desc.to_string()
-                                    } else {
-                                        "Товар раскупили".to_string()
-                                    };
-                                    log_fn(format!("[Очередь] Товар раскупили, пока вы стояли в очереди: {msg}"));
-                                    return Err(format!("Товар раскупили в виртуальной очереди (inQueueOos): {msg}"));
-                                }
-                                "inQueueAlreadyPurchased" => {
-                                    log_fn("[Очередь] Товар уже куплен (inQueueAlreadyPurchased)".to_string());
-                                    return Err("Товар уже приобретен (inQueueAlreadyPurchased)".to_string());
-                                }
-                                "inQueueInOtherQueue" => {
-                                    log_fn(format!(
-                                        "[Очередь] Обнаружена другая активная очередь. Переключаемся на этот товар (ID: {queue_id})..."
-                                    ));
-                                    let _ = avito
-                                        .send_avito_request(
-                                            Method::POST,
-                                            &switch_url,
-                                            &[
-                                                ("Accept", "application/json, text/plain, */*"),
-                                                ("Content-Type", "application/json"),
-                                                ("Origin", "https://www.avito.ru"),
-                                                ("Referer", referer),
-                                            ],
-                                            Some(&poll_payload),
-                                            15,
-                                        )
-                                        .await;
-                                }
-                                "inQueue" | "inQueueLowPurchaseChance" | _ => {
-                                    let status_desc = if status == "inQueueLowPurchaseChance" {
-                                        "перед вами много покупателей"
-                                    } else {
-                                        "ждём вашего места"
-                                    };
-                                    let title_snippet = if !title.is_empty() {
-                                        title
-                                    } else {
-                                        "В очереди"
-                                    };
-                                    log_fn(format!(
-                                        "[Очередь] Ожидание (#{attempt}): {title_snippet} ({status_desc})..."
-                                    ));
-                                }
-                            }
-
-                            let interval = success.polling_interval_sec.clamp(2, 5);
-                            tokio::time::sleep(Duration::from_secs(interval)).await;
-                            continue;
-                        }
-                    }
-                }
-
-                consecutive_errors += 1;
-                if consecutive_errors >= 4 {
-                    return Err(format!(
-                        "Ошибка опроса статуса очереди (HTTP {}): {}",
-                        http.status,
-                        http.body.chars().take(120).collect::<String>()
-                    ));
-                }
-                tokio::time::sleep(Duration::from_secs(3)).await;
-            }
-            Err(net_err) => {
-                consecutive_errors += 1;
-                if consecutive_errors >= 4 {
-                    return Err(format!("Сетевая ошибка при ожидании в очереди: {net_err}"));
-                }
-                tokio::time::sleep(Duration::from_secs(3)).await;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1532,6 +1392,14 @@ mod tests {
         assert_eq!(total, Some(134));
         assert!(paid);
         assert!(title.contains("кошельком"));
+        assert!(success_matches_purchase(&succ, "60000000550566115"));
+        assert!(!success_matches_purchase(&succ, "70000000562263143"));
+        assert!(!success_matches_purchase(&succ, "another-parallel-purchase"));
+        let unpaid = serde_json::json!({"success": {
+            "title": "Заказ не оплачен", "purchaseId": "1",
+            "orders": [{"status": {"value": "unpaid", "text": "Не оплачен"}}]
+        }});
+        assert!(!extract_order_success_info(&unpaid).unwrap().2);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Calendar,
   Clock,
@@ -27,12 +27,15 @@ import {
   Globe,
   Wallet,
   FolderOpen,
-  Navigation
+  Navigation,
+  GripVertical
 } from 'lucide-react';
 import PvzYandexMapModal from './PvzYandexMapModal';
 import AddressSettingsPage from './AddressSettingsPage';
+import MessageDialog from './MessageDialog';
 import avitoCartIcon from './assets/avito-cart-white.svg';
 import { providerName } from './providers';
+import { sortTasks, canMoveTask, holdsQueue, QUEUE_LABELS } from './taskOrder';
 import {
   getBootstrap,
   openAvitoLogin,
@@ -44,6 +47,8 @@ import {
   updateTask,
   deleteTask,
   runTaskNow,
+  reorderTask,
+  recheckQueuePayment,
   verifyAvitoSession,
   refreshProxies,
   updateProxyConfig,
@@ -174,9 +179,19 @@ export default function App() {
   const [checkingScheduleReady, setCheckingScheduleReady] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
   const [showRestartModal, setShowRestartModal] = useState(false);
+  const [messages, setMessages] = useState([]);
+  const messageSequence = useRef(0);
+  const showMessage = useCallback((text) => {
+    const id = ++messageSequence.current;
+    setMessages((current) => [...current, { id, text: String(text) }]);
+  }, []);
+  const [showArchive, setShowArchive] = useState(false);
+  const [draggedTaskId, setDraggedTaskId] = useState(null);
+  const [dropTargetId, setDropTargetId] = useState(null);
+  const [reordering, setReordering] = useState(false);
   const [restartingApp, setRestartingApp] = useState(false);
   const [showClearCacheConfirm, setShowClearCacheConfirm] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.1.0');
+  const [appVersion, setAppVersion] = useState('1.2.5');
   const [gitHash, setGitHash] = useState('');
   const authStateRef = useRef('idle');
   const showProxyModalRef = useRef(false);
@@ -334,6 +349,12 @@ export default function App() {
           if (payload?.task) {
             setTasks((prev) => prev.map((t) => (t.id === payload.task.id ? payload.task : t)));
           }
+        },
+        onTasksReordered: (payload) => {
+          if (payload?.tasks) setTasks((prev) => prev.map((task) => {
+            const updated = payload.tasks.find((t) => t.id === task.id);
+            return updated ? { ...task, position: updated.position } : task;
+          }));
         },
         onTaskDeleted: (payload) => {
           if (payload?.taskId) {
@@ -528,13 +549,13 @@ export default function App() {
   async function handleScheduleSubmit(e) {
     e.preventDefault();
     if (!settingsValid) {
-      alert('Перед планированием закупки необходимо заполнить настройки пользователя (получатель и пункт выдачи)!');
+      showMessage('Перед планированием закупки необходимо заполнить настройки пользователя (получатель и пункт выдачи)!');
       setShowSettingsModal(true);
       return;
     }
 
     if (!itemUrl || !scheduledAt) {
-      alert('Заполните ссылку на товар и время закупки');
+      showMessage('Заполните ссылку на товар и время закупки');
       return;
     }
 
@@ -563,7 +584,7 @@ export default function App() {
       setCheckedItem(null);
       setItemCheckError('');
     } catch (err) {
-      alert(typeof err === 'string' ? err : err?.message || 'Ошибка при создании задачи');
+      showMessage(typeof err === 'string' ? err : err?.message || 'Ошибка при создании задачи');
     } finally {
       setScheduleLoading(false);
     }
@@ -582,7 +603,7 @@ export default function App() {
       });
       setEditingTask(null);
     } catch (err) {
-      alert(typeof err === 'string' ? err : err?.message || 'Ошибка обновления задачи');
+      showMessage(typeof err === 'string' ? err : err?.message || 'Ошибка обновления задачи');
     }
   }
 
@@ -594,7 +615,7 @@ export default function App() {
     try {
       await deleteTask(taskId);
     } catch (err) {
-      alert(typeof err === 'string' ? err : err?.message || 'Ошибка удаления');
+      showMessage(typeof err === 'string' ? err : err?.message || 'Ошибка удаления');
     }
   }
 
@@ -603,8 +624,24 @@ export default function App() {
     try {
       await runTaskNow(taskId);
     } catch (err) {
-      alert(typeof err === 'string' ? err : err?.message || 'Ошибка запуска');
+      showMessage(typeof err === 'string' ? err : err?.message || 'Ошибка запуска');
     }
+  }
+
+  async function handleMoveTask(id, targetId) {
+    if (reordering || !canMoveTask(tasks, id, targetId)) return;
+    setReordering(true);
+    setDraggedTaskId(null);
+    setDropTargetId(null);
+    try {
+      const ordered = await reorderTask(id, targetId);
+      setTasks((current) => current.map((task) => {
+        const updated = ordered.find((candidate) => candidate.id === task.id);
+        return updated ? { ...task, position: updated.position } : task;
+      }));
+    }
+    catch (err) { showMessage(typeof err === 'string' ? err : err?.message || 'Не удалось изменить порядок'); }
+    finally { setReordering(false); }
   }
 
   // Open Proxy modal
@@ -629,7 +666,7 @@ export default function App() {
         refreshProxies().catch((err) => console.error('Background proxy refresh error:', err));
       }
     } catch (err) {
-      alert(typeof err === 'string' ? err : err?.message || 'Ошибка сохранения настроек прокси');
+      showMessage(typeof err === 'string' ? err : err?.message || 'Ошибка сохранения настроек прокси');
     } finally {
       setSavingProxyConfig(false);
     }
@@ -646,7 +683,7 @@ export default function App() {
       const updated = await refreshProxies();
       setProxyStats(updated);
     } catch (err) {
-      alert(typeof err === 'string' ? err : err?.message || 'Ошибка проверки прокси');
+      showMessage(typeof err === 'string' ? err : err?.message || 'Ошибка проверки прокси');
     }
   }
 
@@ -688,7 +725,7 @@ export default function App() {
         return;
       }
     } catch (err) {
-      alert(typeof err === 'string' ? err : err?.message || 'Не удалось проверить сессию Авито');
+      showMessage(typeof err === 'string' ? err : err?.message || 'Не удалось проверить сессию Авито');
       return;
     } finally {
       setCheckingScheduleReady(false);
@@ -731,9 +768,30 @@ export default function App() {
       await restartApp();
     } catch (err) {
       setRestartingApp(false);
-      alert(typeof err === 'string' ? err : err?.message || 'Не удалось перезапустить приложение');
+      showMessage(typeof err === 'string' ? err : err?.message || 'Не удалось перезапустить приложение');
     }
   }
+  const orderedTasks = sortTasks(tasks);
+  const activeTasks = orderedTasks.filter((task) => !task.archived);
+  const archivedTasks = orderedTasks.filter((task) => task.archived);
+  const visibleTasks = showArchive ? orderedTasks : activeTasks;
+  const firstArchivedId = archivedTasks[0]?.id;
+  const visibleGroups = [];
+  for (const task of visibleTasks) {
+    const previous = visibleGroups[visibleGroups.length - 1];
+    const time = new Date(task.scheduledAt).getTime();
+    if (previous && previous.time === time && previous.archived === !!task.archived) {
+      previous.tasks.push(task);
+    } else {
+      visibleGroups.push({ time, archived: !!task.archived, tasks: [task] });
+    }
+  }
+  const archiveToggle = archivedTasks.length > 0 && (
+    <button className="archive-toggle" onClick={() => setShowArchive((value) => !value)} aria-expanded={showArchive}>
+      {showArchive ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+      Архив покупок ({archivedTasks.length})
+    </button>
+  );
   const hasCustomProxies = (proxyStats.customProxies?.length || 0) > 0;
   const proxyDotClass = proxyStats.checking
     ? 'checking'
@@ -955,11 +1013,45 @@ export default function App() {
           </div>
         ) : (
           <div className="purchases-list">
-            {tasks.map((task) => {
+            {visibleGroups.map((group) => (
+              <React.Fragment key={String(group.archived) + '-' + group.time}>
+                {group.tasks[0].id === firstArchivedId && archiveToggle}
+                <div className={'purchase-group' + (group.tasks.length > 1 ? ' purchase-group-framed' : '')}>
+            {group.tasks.map((task) => {
               const isExpanded = expandedTasks.has(task.id);
               return (
-                <div className="purchase-card" key={task.id}>
+                <React.Fragment key={task.id}>
+                <div className={'purchase-card ' + (dropTargetId === task.id ? 'drop-target' : '')}
+                  onDragOver={(event) => {
+                    if (canMoveTask(tasks, draggedTaskId, task.id)) {
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = 'move';
+                      setDropTargetId(task.id);
+                    } else { event.dataTransfer.dropEffect = 'none'; }
+                  }}
+                  onDragLeave={(event) => {
+                    // dragleave bubbles when entering a child (image, text, button).
+                    // WebView2 may omit relatedTarget, so also check the pointer.
+                    const hovered = document.elementFromPoint(event.clientX, event.clientY);
+                    if (event.currentTarget.contains(event.relatedTarget)
+                      || event.currentTarget.contains(hovered)) return;
+                    setDropTargetId((current) => current === task.id ? null : current);
+                  }}
+                  onDrop={(event) => { event.preventDefault(); handleMoveTask(draggedTaskId, task.id); }}
+                >
                   <div className="card-main">
+                    {!task.archived && <button className="task-drag-handle"
+                      draggable={task.status === 'pending' && !reordering}
+                      disabled={task.status !== 'pending' || reordering}
+                      title="Перетащить в пределах одинакового времени запуска"
+                      aria-label="Изменить порядок покупки"
+                      onDragStart={(event) => {
+                        setDraggedTaskId(task.id);
+                        event.dataTransfer.effectAllowed = 'move';
+                        event.dataTransfer.setData('text/plain', task.id);
+                      }}
+                      onDragEnd={() => { setDraggedTaskId(null); setDropTargetId(null); }}
+                    ><GripVertical size={18} /></button>}
                     <div className="item-thumb-wrapper">
                       <ItemImage
                         key={task.image || task.id}
@@ -978,7 +1070,7 @@ export default function App() {
                           type="button"
                           className="item-external-btn"
                           title="Открыть объявление в браузере"
-                          onClick={() => openExternalUrl(task.url).catch((err) => alert(String(err)))}
+                          onClick={() => openExternalUrl(task.url).catch((err) => showMessage(String(err)))}
                         >
                           <ExternalLink size={14} />
                         </button>
@@ -1003,6 +1095,12 @@ export default function App() {
                           </span>
                         </div>
 
+                        {!task.archived && <div className="purchase-position">
+                          № {activeTasks.filter((t) => t.scheduledAt === task.scheduledAt).findIndex((t) => t.id === task.id) + 1} в группе
+                        </div>}
+                        {QUEUE_LABELS[task.queueState] && <div className={'status-badge queue ' + task.queueState}>
+                          <Clock size={13} />{QUEUE_LABELS[task.queueState]}
+                        </div>}
                         {task.status === 'pending' && (
                           <div className="status-badge pending">
                             <Clock size={13} />
@@ -1037,11 +1135,18 @@ export default function App() {
                     </div>
 
                     <div className="card-actions">
+                      {task.status === 'error' && holdsQueue(task) && <button
+                        className="icon-btn" title="Проверить оплату и освободить очередь"
+                        onClick={async () => {
+                          try { await recheckQueuePayment(task.id); }
+                          catch (err) { showMessage(typeof err === 'string' ? err : err?.message || 'Оплата не подтверждена'); }
+                        }}
+                      ><CreditCard size={16} /></button>}
                       <button
                         className="icon-btn run"
                         title="Запустить закупку сейчас"
                         onClick={() => handleRunTask(task.id)}
-                        disabled={task.status === 'running' || task.status === 'paid'}
+                        disabled={task.status === 'running' || task.status === 'paid' || holdsQueue(task)}
                       >
                         <Play size={16} />
                       </button>
@@ -1050,7 +1155,7 @@ export default function App() {
                         className="icon-btn"
                         title="Редактировать"
                         onClick={() => setEditingTask({ ...task, scheduledAt: toLocalInputValue(task.scheduledAt) })}
-                        disabled={task.status === 'running' || task.status === 'paid' || task.status === 'awaiting_payment'}
+                        disabled={task.status === 'running' || task.status === 'paid' || task.status === 'awaiting_payment' || holdsQueue(task)}
                       >
                         <Edit2 size={16} />
                       </button>
@@ -1058,6 +1163,7 @@ export default function App() {
                       <button
                         className="icon-btn delete"
                         title="Удалить"
+                        disabled={task.status === 'running' || holdsQueue(task)}
                         onClick={() => handleDeleteTask(task.id)}
                       >
                         <Trash2 size={16} />
@@ -1169,7 +1275,7 @@ export default function App() {
                       )}
 
                       <div className="expanded-actions">
-                        <button className="btn-danger" onClick={() => handleDeleteTask(task.id)}>
+                        <button className="btn-danger" disabled={task.status === 'running' || holdsQueue(task)} onClick={() => handleDeleteTask(task.id)}>
                           <Trash2 size={14} />
                           Удалить задачу
                         </button>
@@ -1177,8 +1283,13 @@ export default function App() {
                     </div>
                   )}
                 </div>
+                </React.Fragment>
               );
             })}
+                </div>
+              </React.Fragment>
+            ))}
+            {!showArchive && archiveToggle}
           </div>
         )}
           </>
@@ -1486,7 +1597,7 @@ export default function App() {
                   <button
                     type="button"
                     className="btn-secondary"
-                    onClick={() => openDataDir().catch((err) => alert(String(err)))}
+                    onClick={() => openDataDir().catch((err) => showMessage(String(err)))}
                   >
                     <FolderOpen size={14} />
                     Открыть папку
@@ -2057,6 +2168,8 @@ export default function App() {
           </div>
         </div>
       )}
+      {messages.length > 0 && <MessageDialog key={messages[0].id}
+        message={messages[0].text} onClose={() => setMessages((current) => current.slice(1))} />}
     </div>
   );
 }

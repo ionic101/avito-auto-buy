@@ -2061,3 +2061,76 @@ select.form-input option {
   font-weight: 600;
   color: var(--text-primary);
 }
+.purchase-position {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.task-drag-handle {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: grab;
+  padding: 8px 2px;
+  flex-shrink: 0;
+}
+.task-drag-handle:active { cursor: grabbing; }
+.task-drag-handle:disabled { opacity: .3; cursor: default; }
+.purchase-card.drop-target { outline: 2px solid #8b5cf6; outline-offset: 3px; }
+.archive-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 16px 0;
+  margin-top: 16px;
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border-color, #334155);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.status-badge.queue { background: #243455; color: #b6d2ff; }
+.status-badge.queue.inQueueLowPurchaseChance,
+.status-badge.queue.payment_unconfirmed { background: #49361a; color: #ffd084; }
+
+.purchase-group {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.purchase-group-framed {
+  padding: 14px;
+  border: 1px solid #58a6ff;
+  border-radius: 22px;
+  background: rgba(31, 111, 235, 0.025);
+  box-shadow: 0 0 0 1px rgba(88, 166, 255, 0.12),
+    0 0 18px rgba(31, 111, 235, 0.22),
+    inset 0 0 18px rgba(31, 111, 235, 0.07);
+}
+@media (max-width: 700px) {
+  .purchase-group-framed { padding: 8px; border-radius: 18px; }
+}
+
+.message-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(400px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  padding: 0;
+  overflow-y: auto;
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  font: inherit;
+}
+.message-dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
+.message-dialog-title { display: flex; align-items: center; gap: 8px; }
+.message-dialog-title svg { color: var(--status-running); flex-shrink: 0; }
+.message-dialog .modal-body { font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.message-dialog .modal-footer { justify-content: flex-end; }

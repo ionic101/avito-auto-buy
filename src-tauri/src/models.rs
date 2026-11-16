@@ -216,6 +216,14 @@ pub struct ItemInfo {
 #[serde(rename_all = "camelCase")]
 pub struct Task {
     pub id: String,
+    #[serde(default)]
+    pub position: u32,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub queue_id: Option<String>,
+    #[serde(default)]
+    pub queue_state: Option<String>,
     pub url: String,
     pub title: String,
     #[serde(default)]

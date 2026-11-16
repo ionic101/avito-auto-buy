@@ -49,6 +49,14 @@ export async function runTaskNow(id) {
   return invoke('run_task_now', { id });
 }
 
+export async function reorderTask(id, targetId) {
+  return invoke('reorder_task', { id, targetId });
+}
+
+export async function recheckQueuePayment(id) {
+  return invoke('recheck_queue_payment', { id });
+}
+
 export async function getProxyStats() {
   return invoke('get_proxy_stats');
 }
@@ -120,6 +128,7 @@ export async function subscribeEvents(handlers) {
     listen('task-updated', (e) => handlers.onTaskUpdated?.(e.payload)),
     listen('task-deleted', (e) => handlers.onTaskDeleted?.(e.payload)),
     listen('task-log', (e) => handlers.onTaskLog?.(e.payload)),
+    listen('tasks-reordered', (e) => handlers.onTasksReordered?.(e.payload)),
     listen('proxy-stats-updated', (e) => handlers.onProxyStats?.(e.payload))
   ]);
 

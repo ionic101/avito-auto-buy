@@ -4,6 +4,7 @@ mod checkout;
 mod logger;
 mod models;
 mod proxy;
+mod queue;
 mod pvz;
 mod scheduler;
 mod storage;
@@ -147,6 +148,16 @@ async fn run_task_now(state: State<'_, AppState>, id: String) -> Result<(), Stri
 }
 
 #[tauri::command]
+async fn reorder_task(state: State<'_, AppState>, id: String, target_id: String) -> Result<Vec<Task>, String> {
+    state.scheduler.reorder_task(&id, &target_id).await
+}
+
+#[tauri::command]
+async fn recheck_queue_payment(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.scheduler.recheck_queue_payment(&id).await
+}
+
+#[tauri::command]
 async fn get_proxy_stats(state: State<'_, AppState>) -> Result<ProxyStats, String> {
     Ok(state.proxy_manager.stats().await)
 }
@@ -266,7 +277,7 @@ fn open_external_url(url: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn clear_app_cache(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    state.scheduler.clear_all_tasks().await;
+    state.scheduler.clear_all_tasks().await?;
     state.auth.logout().await;
     state.avito.clear_cache();
     state.pvz.clear_cache().await;
@@ -362,6 +373,8 @@ pub fn run() {
             update_task,
             delete_task,
             run_task_now,
+            reorder_task,
+            recheck_queue_payment,
             get_proxy_stats,
             refresh_proxies,
             update_proxy_config,
