@@ -180,6 +180,8 @@ export default function App() {
   const [clearingCache, setClearingCache] = useState(false);
   const [showRestartModal, setShowRestartModal] = useState(false);
   const [messages, setMessages] = useState([]);
+  const [deleteTaskTarget, setDeleteTaskTarget] = useState(null);
+  const [deletingTask, setDeletingTask] = useState(false);
   const messageSequence = useRef(0);
   const showMessage = useCallback((text) => {
     const id = ++messageSequence.current;
@@ -191,7 +193,7 @@ export default function App() {
   const [reordering, setReordering] = useState(false);
   const [restartingApp, setRestartingApp] = useState(false);
   const [showClearCacheConfirm, setShowClearCacheConfirm] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.2.5');
+  const [appVersion, setAppVersion] = useState('1.2.6');
   const [gitHash, setGitHash] = useState('');
   const authStateRef = useRef('idle');
   const showProxyModalRef = useRef(false);
@@ -608,14 +610,21 @@ export default function App() {
   }
 
   // Delete task
-  async function handleDeleteTask(taskId) {
-    if (!window.confirm('Вы действительно хотите удалить эту запланированную покупку?')) {
-      return;
-    }
+  function handleDeleteTask(taskId) {
+    setDeleteTaskTarget(taskId);
+  }
+
+  async function handleConfirmDeleteTask() {
+    if (!deleteTaskTarget || deletingTask) return;
+    setDeletingTask(true);
     try {
-      await deleteTask(taskId);
+      await deleteTask(deleteTaskTarget);
+      setDeleteTaskTarget(null);
     } catch (err) {
+      setDeleteTaskTarget(null);
       showMessage(typeof err === 'string' ? err : err?.message || 'Ошибка удаления');
+    } finally {
+      setDeletingTask(false);
     }
   }
 
@@ -2168,6 +2177,9 @@ export default function App() {
           </div>
         </div>
       )}
+      {deleteTaskTarget && <MessageDialog title="Удалить покупку?"
+        message="Вы действительно хотите удалить эту запланированную покупку?"
+        onClose={() => setDeleteTaskTarget(null)} onConfirm={handleConfirmDeleteTask} pending={deletingTask} />}
       {messages.length > 0 && <MessageDialog key={messages[0].id}
         message={messages[0].text} onClose={() => setMessages((current) => current.slice(1))} />}
     </div>

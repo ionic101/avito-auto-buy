@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef } from 'react';
-import { Info, X } from 'lucide-react';
+import { AlertTriangle, Info, X } from 'lucide-react';
 
-export default function MessageDialog({ message, onClose }) {
+export default function MessageDialog({ message, onClose, title = 'Сообщение', onConfirm, pending = false }) {
   const dialogRef = useRef(null);
   const buttonRef = useRef(null);
   const titleId = useId();
@@ -17,18 +17,23 @@ export default function MessageDialog({ message, onClose }) {
   return (
     <dialog ref={dialogRef} className="message-dialog" role="alertdialog"
       aria-modal="true" aria-labelledby={titleId} aria-describedby={messageId}
-      onCancel={(event) => { event.preventDefault(); onClose(); }}>
+      onCancel={(event) => { event.preventDefault(); if (!pending) onClose(); }}>
       <div className="modal-header">
         <h2 className="modal-title message-dialog-title" id={titleId}>
-          <Info size={18} />Сообщение
+          {onConfirm ? <AlertTriangle size={18} /> : <Info size={18} />}{title}
         </h2>
-        <button type="button" className="modal-close-btn" aria-label="Закрыть сообщение" onClick={onClose}>
+        <button type="button" className="modal-close-btn" aria-label="Закрыть сообщение" disabled={pending} onClick={onClose}>
           <X size={18} />
         </button>
       </div>
       <div className="modal-body" id={messageId}>{message}</div>
       <div className="modal-footer">
-        <button ref={buttonRef} type="button" className="btn-primary" onClick={onClose}>Понятно</button>
+        <button ref={buttonRef} type="button" className={onConfirm ? 'btn-secondary' : 'btn-primary'} disabled={pending} onClick={onClose}>
+          {onConfirm ? 'Отмена' : 'Понятно'}
+        </button>
+        {onConfirm && <button type="button" className="btn-danger" disabled={pending} onClick={onConfirm}>
+          {pending ? 'Удаление…' : 'Удалить'}
+        </button>}
       </div>
     </dialog>
   );
