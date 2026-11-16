@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef } from 'react';
 import { AlertTriangle, Info, X } from 'lucide-react';
 
-export default function MessageDialog({ message, onClose, title = 'Сообщение', onConfirm, pending = false }) {
+export default function MessageDialog({ message, onClose, title = 'Сообщение', confirmLabel = 'Удалить', pendingLabel = 'Удаление…', onConfirm, pending = false }) {
   const dialogRef = useRef(null);
   const buttonRef = useRef(null);
   const titleId = useId();
@@ -32,7 +32,7 @@ export default function MessageDialog({ message, onClose, title = 'Сообще�
           {onConfirm ? 'Отмена' : 'Понятно'}
         </button>
         {onConfirm && <button type="button" className="btn-danger" disabled={pending} onClick={onConfirm}>
-          {pending ? 'Удаление…' : 'Удалить'}
+          {pending ? pendingLabel : confirmLabel}
         </button>}
       </div>
     </dialog>

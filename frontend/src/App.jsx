@@ -180,6 +180,8 @@ export default function App() {
   const [clearingCache, setClearingCache] = useState(false);
   const [showRestartModal, setShowRestartModal] = useState(false);
   const [messages, setMessages] = useState([]);
+  const [confirmLogout, setConfirmLogout] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
   const [deleteTaskTarget, setDeleteTaskTarget] = useState(null);
   const [deletingTask, setDeletingTask] = useState(false);
   const messageSequence = useRef(0);
@@ -193,7 +195,7 @@ export default function App() {
   const [reordering, setReordering] = useState(false);
   const [restartingApp, setRestartingApp] = useState(false);
   const [showClearCacheConfirm, setShowClearCacheConfirm] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.2.6');
+  const [appVersion, setAppVersion] = useState('1.2.7');
   const [gitHash, setGitHash] = useState('');
   const authStateRef = useRef('idle');
   const showProxyModalRef = useRef(false);
@@ -510,12 +512,17 @@ export default function App() {
   }
 
   async function handleLogout() {
+    if (loggingOut) return;
+    setLoggingOut(true);
     try {
       await logoutUser();
+      setConfirmLogout(false);
       setSession(null);
       setShowUserMenu(false);
     } catch (e) {
       console.error('Logout error:', e);
+    } finally {
+      setLoggingOut(false);
     }
   }
 
@@ -905,7 +912,7 @@ export default function App() {
                     <Settings size={16} />
                     Настройки пользователя
                   </button>
-                  <button className="user-dropdown-item logout" onClick={handleLogout}>
+                  <button className="user-dropdown-item logout" onClick={() => setConfirmLogout(true)}>
                     <LogOut size={16} />
                     Выйти
                   </button>
@@ -2177,6 +2184,10 @@ export default function App() {
           </div>
         </div>
       )}
+      {confirmLogout && <MessageDialog title="Выйти из аккаунта?"
+        message="Вы действительно хотите выйти из аккаунта Авито?"
+        confirmLabel="Выйти" pendingLabel="Выход…" pending={loggingOut}
+        onClose={() => setConfirmLogout(false)} onConfirm={handleLogout} />}
       {deleteTaskTarget && <MessageDialog title="Удалить покупку?"
         message="Вы действительно хотите удалить эту запланированную покупку?"
         onClose={() => setDeleteTaskTarget(null)} onConfirm={handleConfirmDeleteTask} pending={deletingTask} />}
