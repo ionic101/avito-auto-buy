@@ -307,7 +307,13 @@ impl AvitoClient {
                     let s = v.to_str().unwrap_or("");
                     s.starts_with("sessid=") || s.starts_with("rt=")
                 });
-            let text = resp.text().await.unwrap_or_default();
+            let text = match resp.text().await {
+                Ok(text) => text,
+                Err(err) => {
+                    log::warn!("[http] body_read_failed HTTP {status}: {err}");
+                    String::new()
+                }
+            };
             Ok((status, text, has_set_cookie, final_url))
         };
         tokio::time::timeout(Duration::from_secs(timeout_secs.max(1)), fut)
@@ -442,7 +448,7 @@ impl AvitoClient {
             Ok(r) => r,
             Err(err) => {
                 log::warn!(
-                    "[http] {} {url} ({via}) FAILED in {}ms: {err}",
+                    "[http] {} {url} ({via}) FAILED in {}ms (timeout={timeout_secs}s): {err}",
                     method.as_str(),
                     started.elapsed().as_millis()
                 );
@@ -469,7 +475,7 @@ impl AvitoClient {
                 )
                 .await?;
                 log::info!(
-                    "[http] {} {url} ({via}, after PoW) -> HTTP {} ({}ms, len={})",
+                    "[http] {} {url} ({via}, after PoW) -> HTTP {} ({}ms, len={}, timeout={timeout_secs}s)",
                     method.as_str(),
                     retry.0,
                     started.elapsed().as_millis(),
@@ -479,9 +485,9 @@ impl AvitoClient {
             }
         }
         if res.0 >= 400 {
-            let snippet: String = res.1.chars().take(240).collect();
+            let summary = crate::logger::response_summary(&res.1);
             log::warn!(
-                "[http] {} {url} ({via}) -> HTTP {} ({}ms): {snippet}",
+                "[http] {} {url} ({via}) -> HTTP {} ({}ms, timeout={timeout_secs}s): {summary}",
                 method.as_str(),
                 res.0,
                 started.elapsed().as_millis()

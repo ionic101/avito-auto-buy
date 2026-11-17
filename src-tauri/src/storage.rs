@@ -82,25 +82,38 @@ impl Storage {
     }
 
     fn load_json<T: DeserializeOwned>(&self, path: &Path) -> Option<T> {
-        let content = fs::read_to_string(path).ok()?;
+        let content = match fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(err) => {
+                log::warn!("[storage] read failed file={:?}: {err}", path.file_name());
+                return None;
+            }
+        };
         match serde_json::from_str::<T>(&content) {
             Ok(parsed) => Some(parsed),
             Err(err) => {
-                log::warn!("[storage] invalid JSON in {}: {}", path.display(), err);
+                log::warn!("[storage] invalid JSON file={:?} line={} column={}", path.file_name(), err.line(), err.column());
                 None
             }
         }
     }
 
     fn save_json<T: Serialize>(&self, path: &Path, data: &T) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("Failed to create dir: {e}"))?;
+        let result = (|| {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("Failed to create dir: {e}"))?;
+            }
+            let body = serde_json::to_string_pretty(data).map_err(|e| format!("Serialize error: {e}"))?;
+            let tmp = path.with_extension("json.tmp");
+            fs::write(&tmp, body).map_err(|e| format!("Write temp error: {e}"))?;
+            fs::rename(&tmp, path).map_err(|e| format!("Rename error: {e}"))?;
+            Ok(())
+        })();
+        if let Err(err) = &result {
+            log::error!("[storage] save failed file={:?}: {err}", path.file_name());
         }
-        let body = serde_json::to_string_pretty(data).map_err(|e| format!("Serialize error: {e}"))?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, body).map_err(|e| format!("Write temp error: {e}"))?;
-        fs::rename(&tmp, path).map_err(|e| format!("Rename error: {e}"))?;
-        Ok(())
+        result
     }
 
     pub fn load_tasks(&self) -> Vec<Task> {

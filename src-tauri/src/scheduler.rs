@@ -538,13 +538,36 @@ impl TaskScheduler {
             (cloned, self.settings.read().await.clone())
         };
 
-        let info = match self.avito.check_item(&task_snapshot.url).await {
+        let started = std::time::Instant::now();
+        let scheduled_lag_ms = parse_schedule_time(&task_snapshot.scheduled_at)
+            .map(|at| (Utc::now() - at).num_milliseconds());
+        log::info!(
+            "[task:{task_id}] dispatch manual={manual} scheduled_lag_ms={scheduled_lag_ms:?} position={}",
+            task_snapshot.position
+        );
+        let info = match crate::logger::TASK_ID
+            .scope(
+                task_id.to_owned(),
+                self.avito.check_item(&task_snapshot.url),
+            )
+            .await
+        {
             Ok(info) => info,
             Err(err) => {
+                log::warn!(
+                    "[task:{task_id}] stage=item_check outcome=failed elapsed_ms={}",
+                    started.elapsed().as_millis()
+                );
                 self.mark_task_error(task_id, &err).await;
                 return;
             }
         };
+        log::info!(
+            "[task:{task_id}] stage=item_check elapsed_ms={} delivery_supported={} queue_detected={}",
+            started.elapsed().as_millis(),
+            info.is_delivery_supported,
+            info.queue_id.is_some()
+        );
         let ticket = info
             .queue_id
             .as_deref()
@@ -587,17 +610,21 @@ impl TaskScheduler {
             }
         });
 
-        let outcome = execute_purchase(
-            &self.avito,
-            &task_snapshot,
-            &settings,
-            &self.queues,
-            ticket,
-            |msg| {
-                let _ = tx.send(msg);
-            },
-        )
-        .await;
+        let outcome = crate::logger::TASK_ID
+            .scope(
+                task_id.to_owned(),
+                execute_purchase(
+                    &self.avito,
+                    &task_snapshot,
+                    &settings,
+                    &self.queues,
+                    ticket,
+                    |msg| {
+                        let _ = tx.send(msg);
+                    },
+                ),
+            )
+            .await;
         drop(tx);
         let _ = log_pump.await;
 
@@ -771,7 +798,7 @@ impl TaskScheduler {
 
     async fn append_log(&self, task_id: &str, message: &str) {
         log::info!("[task:{task_id}] {message}");
-        let entry = format_log(message);
+        let entry = format_log(&crate::logger::redact_sensitive(message));
         {
             let mut guard = self.tasks.write().await;
             if let Some(task) = guard.iter_mut().find(|t| t.id == task_id) {
@@ -803,13 +830,14 @@ impl TaskScheduler {
         payment_amount: Option<String>,
     ) {
         log::error!("[task:{task_id}] {err_msg}");
-        let log_entry = format_log(&format!("[Ошибка] {err_msg}"));
+        let sanitized_error = crate::logger::redact_sensitive(err_msg);
+        let log_entry = format_log(&format!("[Ошибка] {sanitized_error}"));
         let updated = {
             let mut guard = self.tasks.write().await;
             if let Some(task) = guard.iter_mut().find(|t| t.id == task_id) {
                 task.status = "error".to_string();
                 task.archived = false;
-                task.error_message = Some(err_msg.to_string());
+                task.error_message = Some(sanitized_error);
                 if order_number.is_some() {
                     task.order_number = order_number;
                 }

@@ -43,20 +43,30 @@ pub async fn execute_purchase<F>(
 where
     F: FnMut(String),
 {
+    let started = Instant::now();
+    let mut stage = "validation";
     let mut created_order: Option<String> = None;
     let mut created_amount: Option<String> = None;
-    execute_purchase_inner(
+    let result = execute_purchase_inner(
         avito,
         task,
         settings,
         queues,
         ticket,
         log_fn,
+        &mut stage,
         &mut created_order,
         &mut created_amount,
     )
-    .await
-    .map_err(|message| PurchaseError {
+    .await;
+    let elapsed_ms = started.elapsed().as_millis();
+    let order_created = created_order.is_some();
+    if result.is_ok() {
+        log::info!("[purchase] outcome=paid stage={stage} elapsed_ms={elapsed_ms}");
+    } else {
+        log::warn!("[purchase] outcome=failed stage={stage} elapsed_ms={elapsed_ms} order_created={order_created}");
+    }
+    result.map_err(|message| PurchaseError {
         message,
         order_number: created_order,
         payment_amount: created_amount,
@@ -70,6 +80,7 @@ async fn execute_purchase_inner<F>(
     queues: &QueueCoordinator,
     ticket: Option<QueueTicket>,
     mut log_fn: F,
+    stage: &mut &'static str,
     created_order: &mut Option<String>,
     created_amount: &mut Option<String>,
 ) -> Result<PurchaseOutcome, String>
@@ -85,19 +96,15 @@ where
     let item_id = extract_item_id(&task.url)
         .ok_or_else(|| "Не удалось извлечь ID объявления из ссылки".to_string())?;
 
-    let mode_desc = match settings.pvz_mode {
-        PvzMode::Manual => format!("фиксированный ПВЗ ({})", settings.pickup_point.address),
-        PvzMode::Auto => format!(
-            "автовыбор Авито ({}, адрес: {})",
-            criterion_label(&settings.pvz_criterion),
-            settings.delivery_address.address_text
-        ),
-    };
     log_fn(format!(
-        "[Старт] Оформление с автооплатой Авито Кошельком (itemId: {item_id}, {mode_desc})..."
+        "[Старт] item_id={item_id} delivery_mode={:?} delivery_criterion={:?} queue_ticket={}",
+        settings.pvz_mode,
+        criterion_label(&settings.pvz_criterion),
+        ticket.is_some()
     ));
 
     // Resolve userAddressId ahead of quote only if Auto mode was saved with text and no ID.
+    *stage = "address_resolution";
     let mut resolved_address_id = settings.delivery_address.id;
     if settings.pvz_mode == PvzMode::Auto && resolved_address_id.is_none() {
         if let Ok(addrs) = avito.list_addresses().await {
@@ -122,6 +129,7 @@ where
     }
     // Initial registration follows the visible purchase order. All later discoveries
     // go through the same account-wide queue coordinator.
+    *stage = "queue_wait";
     if let Some(ticket) = ticket {
         ticket.wait().await?;
     }
@@ -135,6 +143,7 @@ where
     );
 
     // Step 1: Checkout quote with up to 10s increasing backoff when stock/delivery opens with lag.
+    *stage = "quote";
     let mut deadline = Instant::now() + RETRY_WINDOW;
     let mut queue_retries = 0;
     let mut attempt: usize = 0;
@@ -191,7 +200,7 @@ where
                         Err(e) => format!("Некорректный JSON от checkout: {e}"),
                     }
                 } else {
-                    let snippet: String = http.body.chars().take(160).collect();
+                    let snippet = crate::logger::response_summary(&http.body);
                     format!("HTTP {} — {}", http.status, snippet)
                 }
             }
@@ -221,6 +230,7 @@ where
         tokio::time::sleep(sleep_dur).await;
     }
 
+    *stage = "delivery_selection";
     // Step 1b: In Auto PVZ mode, apply selected criterion (cheapest / fastest) only if it differs from current quote.
     if settings.pvz_mode == PvzMode::Auto {
         let current_pvz = extract_checkout_pvz_params(&d_quote);
@@ -384,7 +394,7 @@ where
         payload
     };
 
-    let (chosen_pvz_code, chosen_pvz_term, chosen_pvz_addr) =
+    let (chosen_pvz_code, chosen_pvz_term, _) =
         extract_checkout_pvz_params(&d_quote).unwrap_or_else(|| {
             if settings.pvz_mode == PvzMode::Manual {
                 (
@@ -397,8 +407,7 @@ where
             }
         });
     log_fn(format!(
-        "[Заказ] ПВЗ: {} ({}, {}) — итог к списанию {quoted_total} ₽",
-        if chosen_pvz_addr.is_empty() { "—" } else { &chosen_pvz_addr },
+        "[Заказ] ПВЗ: {} ({}) — итог к списанию {quoted_total} ₽",
         chosen_pvz_code,
         if chosen_pvz_term.is_empty() { "авто" } else { &chosen_pvz_term }
     ));
@@ -417,6 +426,7 @@ where
     };
 
     let first_payload = build_order_payload(&shipment, quoted_total, manual_override);
+    *stage = "order_create";
     let mut res2 = send_order_create(avito, &task.url, &first_payload).await?;
 
     if let Some(qid) = extract_queue_id_from_body(&res2.body) {
@@ -432,7 +442,7 @@ where
         || (res2.status >= 402 && res2.status < 500 && res2.status != 403 && res2.status != 429))
         && manual_override.is_some()
     {
-        let err_snippet: String = res2.body.chars().take(180).collect();
+        let err_snippet = crate::logger::response_summary(&res2.body);
         log_fn(format!(
             "[Заказ] Авито отклонил фиксированный ПВЗ (HTTP {}: {err_snippet}). Пересчитываем и берём рекомендованный ПВЗ Авито...",
             res2.status
@@ -466,7 +476,7 @@ where
     }
 
     if res2.status < 200 || res2.status >= 300 {
-        let snippet: String = res2.body.chars().take(240).collect();
+        let snippet = crate::logger::response_summary(&res2.body);
         return Err(format!("Ошибка создания заказа (HTTP {}): {snippet}", res2.status));
     }
 
@@ -481,11 +491,13 @@ where
                 .map(|s| s.to_string())
                 .or_else(|| v.as_i64().map(|n| n.to_string()))
         });
+    *stage = "record_order";
     *created_order = purchase_id.clone();
     *created_amount = Some(format!("{quoted_total} ₽"));
     if let Some(id) = &purchase_id {
         queues.record_order(&task.id, id, quoted_total).await?;
     }
+    *stage = "payment_redirect";
     let payment_url_raw = d2
         .get("result")
         .and_then(|r| r.get("paymentUrl"))
@@ -495,7 +507,7 @@ where
     if payment_url_raw.is_empty() {
         return Err(format!(
             "paymentUrl не найден в ответе order/create: {}",
-            res2.body.chars().take(240).collect::<String>()
+            crate::logger::response_summary(&res2.body)
         ));
     }
 
@@ -529,6 +541,7 @@ where
         }
 
         if cur_path.contains("/wallet/error") {
+            *stage = "wallet_error";
             let reason = extract_query_param(&current_url, "reason").unwrap_or_default();
             let detail = fetch_wallet_error_detail(avito, &hop_page_from, &reason, &current_url).await;
             let order_hint = purchase_id
@@ -539,6 +552,7 @@ where
         }
 
         if cur_path.starts_with("/wallet/topup") {
+            *stage = "wallet_topup";
             let balance_note = avail_kopecks
                 .filter(|&k| k >= 0)
                 .map(|k| format!(" (баланс: {:.2} ₽, нужно: {quoted_total} ₽)", k as f64 / 100.0))
@@ -553,6 +567,7 @@ where
         }
 
         if cur_path.starts_with("/wallet/open") {
+            *stage = "wallet_open";
             log_fn("[Оплата] Инициализация Кошелька Авито (wallet/open)...".to_string());
             let _ = avito
                 .send_avito_request(
@@ -589,7 +604,7 @@ where
                 )
                 .await?;
             if res_open.status < 200 || res_open.status >= 300 {
-                let snippet: String = res_open.body.chars().take(200).collect();
+                let snippet = crate::logger::response_summary(&res_open.body);
                 return Err(format!("Ошибка wallet/open (HTTP {}): {snippet}", res_open.status));
             }
             let d_open: serde_json::Value = serde_json::from_str(&res_open.body)
@@ -631,7 +646,7 @@ where
                         }
                     }
                 } else if res_st.status == 401 || res_st.status == 403 || res_st.status == 400 {
-                    let snippet: String = res_st.body.chars().take(200).collect();
+                    let snippet = crate::logger::response_summary(&res_st.body);
                     return Err(format!("Ошибка wallet/open/status (HTTP {}): {snippet}", res_st.status));
                 }
                 tokio::time::sleep(Duration::from_millis(750)).await;
@@ -645,6 +660,7 @@ where
         }
 
         if cur_path.starts_with("/wallet/payment") {
+            *stage = "wallet_payment";
             let mut external_id = extract_query_param(&current_url, "externalID");
             let mut next_redir: Option<String> = None;
 
@@ -692,7 +708,7 @@ where
                     for poll_idx in 0..35usize {
                         if poll_idx == 0 || poll_idx % 5 == 0 {
                             log_fn(format!(
-                                "[Оплата] Подтверждаем списание с Кошелька ({ext_id}, #{})...",
+                                "[Оплата] Подтверждаем списание с Кошелька (#{})...",
                                 poll_idx + 1
                             ));
                         }
@@ -720,7 +736,7 @@ where
                                 }
                             }
                         } else if res_ps.status == 401 || res_ps.status == 403 {
-                            let snippet: String = res_ps.body.chars().take(180).collect();
+                            let snippet = crate::logger::response_summary(&res_ps.body);
                             return Err(format!("Ошибка wallet/payment/status (HTTP {}): {snippet}", res_ps.status));
                         }
                         let wait_ms = poll_delays[poll_idx.min(poll_delays.len() - 1)];
@@ -748,7 +764,8 @@ where
             .or_else(|| json_page_re.captures(&current_url))
             .map(|c| c[1].to_string())
         {
-            log_fn(format!("[Оплата] Проведение оплаты кошельком на странице {pid}..."));
+            *stage = "wallet_native_pay";
+            log_fn("[Оплата] Проведение оплаты кошельком...".to_string());
             let pay_url = format!("https://www.avito.ru/web/2/payment/native/page/{pid}/pay");
             let pay_payload = serde_json::json!({
                 "pageFrom": hop_page_from,
@@ -773,7 +790,7 @@ where
                 )
                 .await?;
             if res4.status < 200 || res4.status >= 300 {
-                let snippet: String = res4.body.chars().take(200).collect();
+                let snippet = crate::logger::response_summary(&res4.body);
                 return Err(format!("Ошибка оплаты Кошельком (HTTP {}): {snippet}", res4.status));
             }
             let d4: serde_json::Value = serde_json::from_str(&res4.body)
@@ -795,7 +812,7 @@ where
             }
             return Err(format!(
                 "Оплата Кошельком вернула неожиданный ответ: {}",
-                res4.body.chars().take(200).collect::<String>()
+                crate::logger::response_summary(&res4.body)
             ));
         }
 
@@ -834,6 +851,7 @@ where
         return Err(format!("{order_hint} (последний URL: {current_url})"));
     };
 
+    *stage = "payment_verification";
     // Step 4: Fetch /web/2/order/success?paymentMethodId=8 to verify paid status and exact amount
     let pm_id = extract_query_param(&succ_page_url, "paymentMethodId")
         .unwrap_or_else(|| wallet_method_id.to_string());

@@ -74,26 +74,33 @@ impl QueueTransport for AvitoTransport {
             let payload = serde_json::json!({
                 "itemIdsWithQuantity": [{"itemId": request.item_id, "quantity": 1}]
             });
-            let http = self
-                .0
-                .send_avito_request(
-                    Method::POST,
-                    &url,
-                    &[
-                        ("Accept", "application/json, text/plain, */*"),
-                        ("Content-Type", "application/json"),
-                        ("Origin", "https://www.avito.ru"),
-                        ("Referer", &request.referer),
-                    ],
-                    Some(&payload),
-                    15,
+            let http = crate::logger::TASK_ID
+                .scope(
+                    request.task_id.clone(),
+                    self.0.send_avito_request(
+                        Method::POST,
+                        &url,
+                        &[
+                            ("Accept", "application/json, text/plain, */*"),
+                            ("Content-Type", "application/json"),
+                            ("Origin", "https://www.avito.ru"),
+                            ("Referer", &request.referer),
+                        ],
+                        Some(&payload),
+                        15,
+                    ),
                 )
                 .await?;
             if !(200..300).contains(&http.status) {
                 return Err(format!("Очередь Авито: HTTP {}", http.status));
             }
             serde_json::from_str::<QueueStatusResponse>(&http.body)
-                .map_err(|_| "Некорректный ответ очереди Авито".to_string())?
+                .map_err(|err| {
+                    format!(
+                        "Некорректный ответ очереди Авито: {err}; {}",
+                        crate::logger::response_summary(&http.body)
+                    )
+                })?
                 .success
                 .ok_or_else(|| "В ответе очереди нет success".into())
         })

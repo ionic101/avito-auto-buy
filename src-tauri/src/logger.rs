@@ -10,6 +10,10 @@ const MAX_LOG_BYTES: u64 = 5 * 1024 * 1024;
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 static FILE_LOGGER: OnceLock<AppFileLogger> = OnceLock::new();
 
+tokio::task_local! {
+    pub(crate) static TASK_ID: String;
+}
+
 pub struct AppFileLogger {
     writer: Mutex<FileState>,
 }
@@ -72,9 +76,17 @@ impl Log for AppFileLogger {
         if !self.enabled(record.metadata()) {
             return;
         }
-        let ts = Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
-        let sanitized = redact_sensitive(&record.args().to_string());
-        let line = format!("[{ts}] [{}] [{}] {sanitized}", record.level(), record.target());
+        let ts = Local::now().format("%Y-%m-%d %H:%M:%S%.3f %:z");
+        let sanitized = redact_sensitive(&record.args().to_string()).replace(['\r', '\n'], " ");
+        let task = TASK_ID
+            .try_with(|id| format!(" [task:{id}]"))
+            .unwrap_or_default();
+        let pid = std::process::id();
+        let line = format!(
+            "[{ts}] [{}] [{}] [pid:{pid}]{task} {sanitized}",
+            record.level(),
+            record.target()
+        );
         self.write_line(&line);
         if cfg!(debug_assertions) {
             eprintln!("{line}");
@@ -99,14 +111,19 @@ pub fn init(data_dir: &std::path::Path) -> PathBuf {
             if log::set_logger(logger_ref).is_ok() {
                 log::set_max_level(LevelFilter::Info);
                 log::info!(
-                    "=== AvitoAutoBuy v{} started (log: {}) ===",
+                    "=== AvitoAutoBuy v{} started (build={}, os={}, arch={}) ===",
                     env!("CARGO_PKG_VERSION"),
-                    log_path.display()
+                    option_env!("APP_GIT_HASH").unwrap_or("unknown"),
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
                 );
             }
         }
         Err(err) => {
-            eprintln!("Failed to initialize app.log at {}: {err}", log_path.display());
+            eprintln!(
+                "Failed to initialize app.log at {}: {err}",
+                log_path.display()
+            );
         }
     }
     log_path
@@ -139,18 +156,55 @@ pub fn redact_sensitive(input: &str) -> String {
         let prefix_end = scheme_pos + 3;
         out.push_str(&rest[..prefix_end]);
         rest = &rest[prefix_end..];
-        if let Some(at_pos) = rest.find('@') {
-            let slash_pos = rest.find('/').unwrap_or(usize::MAX);
-            let space_pos = rest.find(char::is_whitespace).unwrap_or(usize::MAX);
-            if at_pos < slash_pos && at_pos < space_pos {
-                out.push_str("***:***@");
-                rest = &rest[at_pos + 1..];
-                continue;
-            }
+        let end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>'))
+            .unwrap_or(rest.len());
+        let url = &rest[..end];
+        let suffix = url.find(['?', '#']).unwrap_or(url.len());
+        let path = &url[..suffix];
+        let authority = path.split('/').next().unwrap_or_default();
+        if let Some(at_pos) = authority.rfind('@') {
+            out.push_str("***:***@");
+            out.push_str(&path[at_pos + 1..]);
+        } else {
+            out.push_str(path);
         }
+        if suffix < url.len() {
+            out.push_str("?[redacted]");
+        }
+        rest = &rest[end..];
     }
     out.push_str(rest);
     out
+}
+
+pub(crate) fn response_summary(body: &str) -> String {
+    let trimmed = body.trim_start();
+    let kind = if trimmed.is_empty() {
+        "empty"
+    } else if trimmed.starts_with(['{', '[']) {
+        "json-like"
+    } else if trimmed.starts_with('<') {
+        "markup"
+    } else {
+        "text"
+    };
+    let code = (kind == "json-like" && body.len() <= 64 * 1024)
+        .then(|| serde_json::from_str::<serde_json::Value>(body).ok())
+        .flatten()
+        .and_then(|value| {
+            value
+                .get("code")
+                .or_else(|| value.pointer("/error/code"))
+                .and_then(|code| code.as_i64())
+        });
+    match code {
+        Some(code) => format!(
+            "body_kind={kind} body_bytes={} service_code={code}",
+            body.len()
+        ),
+        None => format!("body_kind={kind} body_bytes={}", body.len()),
+    }
 }
 
 #[cfg(test)]
@@ -163,6 +217,29 @@ mod tests {
         assert_eq!(masked, "proxy http://***:***@1.2.3.4:10000 failed");
         let clean = redact_sensitive("GET https://www.avito.ru/web/2/order/create -> 200");
         assert_eq!(clean, "GET https://www.avito.ru/web/2/order/create -> 200");
+        assert_eq!(
+            redact_sensitive(
+                "GET https://www.avito.ru/wallet/status?externalID=secret#fragment -> 200"
+            ),
+            "GET https://www.avito.ru/wallet/status?[redacted] -> 200"
+        );
+    }
+
+    #[test]
+    fn response_summary_keeps_error_code_without_customer_fields() {
+        let body = r#"{"error":{"code":123,"message":"private","phone":"0000"}}"#;
+        let summary = response_summary(body);
+        assert_eq!(
+            summary,
+            format!(
+                "body_kind=json-like body_bytes={} service_code=123",
+                body.len()
+            )
+        );
+        assert_eq!(
+            response_summary("<html>private"),
+            "body_kind=markup body_bytes=13"
+        );
     }
 
     #[test]
