@@ -28,7 +28,9 @@ import {
   Wallet,
   FolderOpen,
   Navigation,
-  GripVertical
+  GripVertical,
+  Moon,
+  Sun
 } from 'lucide-react';
 import PvzYandexMapModal from './PvzYandexMapModal';
 import AddressSettingsPage from './AddressSettingsPage';
@@ -38,6 +40,7 @@ import { providerName } from './providers';
 import { sortTasks, canMoveTask, holdsQueue, QUEUE_LABELS } from './taskOrder';
 import {
   getBootstrap,
+  saveTheme,
   openAvitoLogin,
   closeAvitoLogin,
   logoutUser,
@@ -180,6 +183,9 @@ export default function App() {
   const [clearingCache, setClearingCache] = useState(false);
   const [showRestartModal, setShowRestartModal] = useState(false);
   const [messages, setMessages] = useState([]);
+  const [theme, setTheme] = useState('dark');
+  const [themeReady, setThemeReady] = useState(false);
+  const [savingTheme, setSavingTheme] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [deleteTaskTarget, setDeleteTaskTarget] = useState(null);
@@ -195,10 +201,28 @@ export default function App() {
   const [reordering, setReordering] = useState(false);
   const [restartingApp, setRestartingApp] = useState(false);
   const [showClearCacheConfirm, setShowClearCacheConfirm] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.2.9');
+  const [appVersion, setAppVersion] = useState('1.2.10');
   const [gitHash, setGitHash] = useState('');
   const authStateRef = useRef('idle');
   const showProxyModalRef = useRef(false);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+
+  async function toggleTheme() {
+    if (!themeReady || savingTheme) return;
+    const nextTheme = theme === 'dark' ? 'light' : 'dark';
+    setSavingTheme(true);
+    try {
+      await saveTheme(nextTheme);
+      setTheme(nextTheme);
+    } catch (err) {
+      showMessage(`Не удалось сохранить тему: ${String(err)}`);
+    } finally {
+      setSavingTheme(false);
+    }
+  }
 
   useEffect(() => {
     authStateRef.current = authState;
@@ -273,6 +297,8 @@ export default function App() {
           }
         }
         if (data.logPath) setLogPath(data.logPath);
+        setTheme(data.theme === 'light' ? 'light' : 'dark');
+        setThemeReady(true);
         if (data.appVersion) setAppVersion(data.appVersion);
         if (data.gitHash) setGitHash(data.gitHash);
         if (data.proxyStats) {
@@ -834,6 +860,12 @@ export default function App() {
           >
             v{appVersion}
           </span>
+          <button type="button" className="theme-toggle" role="switch"
+            aria-label="Светлая тема" aria-checked={theme === 'light'}
+            title={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'}
+            disabled={!themeReady || savingTheme || showRestartModal} onClick={toggleTheme}>
+            {theme === 'dark' ? <Sun size={17} aria-hidden="true" /> : <Moon size={17} aria-hidden="true" />}
+          </button>
         </div>
 
         <div className="header-right">

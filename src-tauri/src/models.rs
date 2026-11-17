@@ -344,6 +344,7 @@ pub struct GeocodeResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppBootstrapPayload {
+    pub theme: AppTheme,
     pub authenticated: bool,
     pub user: Option<UserInfo>,
     pub auth: AuthStatusPayload,
@@ -357,6 +358,14 @@ pub struct AppBootstrapPayload {
     pub app_version: String,
     #[serde(default)]
     pub git_hash: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AppTheme {
+    #[default]
+    Dark,
+    Light,
 }
 
 #[cfg(test)]

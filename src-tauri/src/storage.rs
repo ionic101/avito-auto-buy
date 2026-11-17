@@ -128,6 +128,14 @@ impl Storage {
         self.load_json(&self.settings_path()).unwrap_or_default()
     }
 
+    pub fn load_theme(&self) -> crate::models::AppTheme {
+        self.load_json(&self.data_dir.join("theme.json")).unwrap_or_default()
+    }
+
+    pub fn save_theme(&self, theme: crate::models::AppTheme) -> Result<(), String> {
+        self.save_json(&self.data_dir.join("theme.json"), &theme)
+    }
+
     pub fn save_settings(&self, settings: &Settings) -> Result<(), String> {
         self.save_json(&self.settings_path(), settings)
     }
@@ -175,6 +183,22 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_defaults_to_dark_and_survives_reopening_storage() {
+        use crate::models::AppTheme;
+
+        let data_dir = std::env::temp_dir().join(format!("avito_theme_test_{}", uuid::Uuid::new_v4()));
+        let storage = Storage { data_dir: data_dir.clone() };
+        assert_eq!(storage.load_theme(), AppTheme::Dark);
+        storage.save_theme(AppTheme::Light).unwrap();
+        let reopened = Storage { data_dir: data_dir.clone() };
+        assert_eq!(reopened.load_theme(), AppTheme::Light);
+        reopened.save_theme(AppTheme::Dark).unwrap();
+        assert_eq!(storage.load_theme(), AppTheme::Dark);
+        fs::remove_file(data_dir.join("theme.json")).unwrap();
+        fs::remove_dir(data_dir).unwrap();
+    }
 
     #[test]
     fn wipe_all_removes_tasks_settings_session_proxies_logs_and_tmp() {

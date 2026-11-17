@@ -5,6 +5,10 @@ export async function getBootstrap() {
   return invoke('get_bootstrap');
 }
 
+export function saveTheme(theme) {
+  return invoke('set_theme', { theme });
+}
+
 export async function getStatus() {
   return invoke('get_status');
 }

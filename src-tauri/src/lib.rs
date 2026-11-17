@@ -42,6 +42,7 @@ async fn get_bootstrap(state: State<'_, AppState>) -> Result<AppBootstrapPayload
     let authenticated = auth.user.is_some() && state.avito.has_sessid().await;
 
     Ok(AppBootstrapPayload {
+        theme: state.storage.load_theme(),
         authenticated,
         user: auth.user.clone(),
         auth,
@@ -55,6 +56,25 @@ async fn get_bootstrap(state: State<'_, AppState>) -> Result<AppBootstrapPayload
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         git_hash: option_env!("APP_GIT_HASH").unwrap_or("").to_string(),
     })
+}
+
+#[tauri::command]
+fn set_theme(app: AppHandle, state: State<'_, AppState>, theme: models::AppTheme) -> Result<(), String> {
+    state.storage.save_theme(theme)?;
+    apply_window_theme(&app, theme);
+    Ok(())
+}
+
+fn apply_window_theme(app: &AppHandle, theme: models::AppTheme) {
+    if let Some(window) = app.get_webview_window("main") {
+        let theme = match theme {
+            models::AppTheme::Dark => tauri::Theme::Dark,
+            models::AppTheme::Light => tauri::Theme::Light,
+        };
+        if let Err(err) = window.set_theme(Some(theme)) {
+            log::warn!("[ui] Could not apply window theme: {err}");
+        }
+    }
 }
 
 #[tauri::command]
@@ -322,6 +342,7 @@ pub fn run() {
             let handle = app.handle().clone();
             let storage = Arc::new(Storage::new(&handle));
             logger::init(&storage.data_dir);
+            apply_window_theme(&handle, storage.load_theme());
             let proxy_manager = ProxyManager::new(handle.clone(), Arc::clone(&storage));
             let avito = AvitoClient::new(handle.clone(), Arc::clone(&proxy_manager), Arc::clone(&storage));
             let auth = AuthManager::new(handle.clone(), Arc::clone(&avito));
@@ -368,6 +389,7 @@ pub fn run() {
             close_avito_login,
             logout,
             save_settings,
+            set_theme,
             check_item,
             create_task,
             update_task,
