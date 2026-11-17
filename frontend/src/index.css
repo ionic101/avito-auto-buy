@@ -2192,27 +2192,123 @@ select.form-input option {
 .message-dialog .modal-body { font-size: 14px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message-dialog .modal-footer { justify-content: flex-end; }
 
-.theme-toggle {
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 34px;
-  width: 34px;
-  height: 34px;
-  color: var(--text-secondary);
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-}
-.theme-toggle:hover:not(:disabled) {
-  color: var(--text-primary);
-  background: var(--surface-hover);
-}
-.theme-toggle:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
-.theme-toggle:disabled { cursor: default; opacity: 0.6; }
+/* Interpolate the shared palette so nested controls keep their own transitions. */
+@property --bg-primary { syntax: '<color>'; inherits: true; initial-value: #0d1117; }
+@property --bg-secondary { syntax: '<color>'; inherits: true; initial-value: #161b22; }
+@property --bg-tertiary { syntax: '<color>'; inherits: true; initial-value: #21262d; }
+@property --bg-card { syntax: '<color>'; inherits: true; initial-value: #161b22; }
+@property --bg-card-hover { syntax: '<color>'; inherits: true; initial-value: #1c2129; }
+@property --border-color { syntax: '<color>'; inherits: true; initial-value: #30363d; }
+@property --border-focus { syntax: '<color>'; inherits: true; initial-value: #58a6ff; }
+@property --text-primary { syntax: '<color>'; inherits: true; initial-value: #f0f6fc; }
+@property --text-secondary { syntax: '<color>'; inherits: true; initial-value: #8b949e; }
+@property --text-muted { syntax: '<color>'; inherits: true; initial-value: #6e7681; }
+@property --accent { syntax: '<color>'; inherits: true; initial-value: #238636; }
+@property --accent-hover { syntax: '<color>'; inherits: true; initial-value: #2ea043; }
+@property --status-pending { syntax: '<color>'; inherits: true; initial-value: #d29922; }
+@property --status-pending-bg { syntax: '<color>'; inherits: true; initial-value: rgba(210, 153, 34, 0.15); }
+@property --status-running { syntax: '<color>'; inherits: true; initial-value: #58a6ff; }
+@property --status-running-bg { syntax: '<color>'; inherits: true; initial-value: rgba(88, 166, 255, 0.15); }
+@property --status-payment { syntax: '<color>'; inherits: true; initial-value: #3fb950; }
+@property --status-payment-bg { syntax: '<color>'; inherits: true; initial-value: rgba(63, 185, 80, 0.15); }
+@property --status-error { syntax: '<color>'; inherits: true; initial-value: #f85149; }
+@property --status-error-bg { syntax: '<color>'; inherits: true; initial-value: rgba(248, 81, 73, 0.15); }
+@property --danger-hover { syntax: '<color>'; inherits: true; initial-value: #f85149; }
+@property --surface-inset { syntax: '<color>'; inherits: true; initial-value: #0f1319; }
+@property --surface-hover { syntax: '<color>'; inherits: true; initial-value: #2b323c; }
+@property --border-hover { syntax: '<color>'; inherits: true; initial-value: #484f58; }
+@property --terminal-bg { syntax: '<color>'; inherits: true; initial-value: #07090d; }
+@property --terminal-text { syntax: '<color>'; inherits: true; initial-value: #c9d1d9; }
+@property --schedule-color { syntax: '<color>'; inherits: true; initial-value: #56d364; }
+@property --schedule-hover { syntax: '<color>'; inherits: true; initial-value: #7ee787; }
+@property --warning-color { syntax: '<color>'; inherits: true; initial-value: #e3b341; }
+@property --map-link { syntax: '<color>'; inherits: true; initial-value: #00aff0; }
+@property --queue-bg { syntax: '<color>'; inherits: true; initial-value: #243455; }
+@property --queue-text { syntax: '<color>'; inherits: true; initial-value: #b6d2ff; }
+@property --queue-warning-bg { syntax: '<color>'; inherits: true; initial-value: #49361a; }
+@property --queue-warning-text { syntax: '<color>'; inherits: true; initial-value: #ffd084; }
+@property --modal-backdrop { syntax: '<color>'; inherits: true; initial-value: rgba(0, 0, 0, 0.65); }
 
-:root[data-theme='light'] .brand-logo {
+:root.theme-animate {
+  transition-property: --bg-primary,
+    --bg-secondary,
+    --bg-tertiary,
+    --bg-card,
+    --bg-card-hover,
+    --border-color,
+    --border-focus,
+    --text-primary,
+    --text-secondary,
+    --text-muted,
+    --accent,
+    --accent-hover,
+    --status-pending,
+    --status-pending-bg,
+    --status-running,
+    --status-running-bg,
+    --status-payment,
+    --status-payment-bg,
+    --status-error,
+    --status-error-bg,
+    --danger-hover,
+    --surface-inset,
+    --surface-hover,
+    --border-hover,
+    --terminal-bg,
+    --terminal-text,
+    --schedule-color,
+    --schedule-hover,
+    --warning-color,
+    --map-link,
+    --queue-bg,
+    --queue-text,
+    --queue-warning-bg,
+    --queue-warning-text,
+    --modal-backdrop;
+  transition-duration: 280ms;
+  transition-timing-function: ease-in-out;
+}
+
+.theme-toggle {
+  position: relative;
+  flex: 0 0 46px;
+  width: 46px;
+  height: 26px;
+  border: 0;
+  border-radius: 999px;
+  padding: 0;
+  background: #757e89;
+  cursor: pointer;
+  transition: background-color 220ms ease;
+}
+.theme-toggle[aria-checked='true'] { background: #2196f3; }
+.theme-toggle-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  transition: transform 220ms cubic-bezier(0.2, 0.75, 0.3, 1);
+}
+.theme-toggle[aria-checked='true'] .theme-toggle-thumb { transform: translateX(20px); }
+.theme-toggle:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 3px; }
+.theme-toggle:disabled { cursor: default; }
+
+@media (prefers-reduced-motion: reduce) {
+  :root.theme-animate, .theme-toggle, .theme-toggle-thumb { transition: none; }
+}
+
+.brand-logo {
   padding-inline: 4px;
-  background: #23344d;
   border-radius: var(--radius-md);
+}
+
+:root.theme-animate .brand-logo { transition: background-color 280ms ease-in-out; }
+:root[data-theme='light'] .brand-logo { background-color: #23344d; }
+
+@media (prefers-reduced-motion: reduce) {
+  :root.theme-animate .brand-logo { transition: none; }
 }
