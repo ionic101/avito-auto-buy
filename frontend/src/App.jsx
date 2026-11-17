@@ -195,7 +195,7 @@ export default function App() {
   const [reordering, setReordering] = useState(false);
   const [restartingApp, setRestartingApp] = useState(false);
   const [showClearCacheConfirm, setShowClearCacheConfirm] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.2.7');
+  const [appVersion, setAppVersion] = useState('1.2.8');
   const [gitHash, setGitHash] = useState('');
   const authStateRef = useRef('idle');
   const showProxyModalRef = useRef(false);

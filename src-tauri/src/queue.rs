@@ -381,9 +381,10 @@ async fn drive<T: QueueTransport>(
                     }
                     "inQueueOos" | "inQueueAlreadyPurchased" => {
                         failure = Some(if success.status == "inQueueOos" {
-                            "Товар раскупили в виртуальной очереди".into()
+                            "Авито сообщил, что товар раскуплен (inQueueOos)".into()
                         } else {
-                            "Товар уже приобретён".into()
+                            "Авито сообщил, что товар уже приобретён (inQueueAlreadyPurchased)"
+                                .into()
                         });
                     }
                     "passedQueue" => {
@@ -412,7 +413,7 @@ async fn drive<T: QueueTransport>(
                         plan.errors = 0;
                         // Unknown statuses never authorize checkout or preemption.
                         plan.state = if success.status == "inQueueLowPurchaseChance" {
-                            success.status
+                            "inQueueLowPurchaseChance".into()
                         } else {
                             "inQueue".into()
                         };
@@ -427,8 +428,15 @@ async fn drive<T: QueueTransport>(
                                 "В очереди: ожидаем разрешения на покупку"
                             },
                         );
-                        next_poll = Instant::now()
-                            + Duration::from_secs(success.polling_interval_sec.clamp(2, 5));
+                        let poll_interval =
+                            Duration::from_secs(success.polling_interval_sec.clamp(2, 5));
+                        log::info!(
+                            "[task:{}] [Очередь] Статус Авито: {}; следующий опрос через {} с",
+                            active.task_id,
+                            success.status,
+                            poll_interval.as_secs(),
+                        );
+                        next_poll = Instant::now() + poll_interval;
                     }
                 }
             }
@@ -544,6 +552,30 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn only_item_keeps_polling_at_low_chance_and_can_proceed_to_checkout() {
+        let (coordinator, mut calls, driver) = harness();
+        let ticket = submit(&coordinator, "a", 11);
+        let started = Instant::now();
+
+        for attempt in 0..3 {
+            let call = calls.recv().await.unwrap();
+            assert_eq!(
+                (call.task.as_str(), call.item, call.switch),
+                ("a", 11, false)
+            );
+            assert_eq!(started.elapsed(), Duration::from_secs(5 * attempt));
+            call.respond(if attempt < 2 {
+                "inQueueLowPurchaseChance"
+            } else {
+                "passedQueue"
+            });
+        }
+
+        ticket.wait().await.unwrap();
+        driver.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn low_chance_moves_old_items_to_tail_without_livelock_and_shared_uuid_is_safe() {
         let (coordinator, mut calls, driver) = harness();
         let a = submit(&coordinator, "a", 11);
@@ -655,7 +687,7 @@ mod tests {
         assert_eq!(call.task, "a");
         assert!(call.switch);
         call.respond("inQueueOos");
-        assert!(a.wait().await.unwrap_err().contains("раскупили"));
+        assert!(a.wait().await.unwrap_err().contains("inQueueOos"));
         let call = calls.recv().await.unwrap();
         assert_eq!(call.task, "b");
         assert!(call.switch);

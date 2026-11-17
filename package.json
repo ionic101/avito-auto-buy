@@ -1,6 +1,6 @@
 {
   "name": "avitoautobuy",
-  "version": "1.2.7",
+  "version": "1.2.8",
   "description": "AvitoAutoBuy pure desktop Tauri v2 + Rust wreq application",
   "scripts": {
     "build:frontend": "cd frontend && npm run build",
