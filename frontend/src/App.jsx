@@ -28,7 +28,9 @@ import {
   Wallet,
   FolderOpen,
   Navigation,
-  GripVertical
+  GripVertical,
+  Moon,
+  Sun
 } from 'lucide-react';
 import PvzYandexMapModal from './PvzYandexMapModal';
 import AddressSettingsPage from './AddressSettingsPage';
@@ -199,7 +201,7 @@ export default function App() {
   const [reordering, setReordering] = useState(false);
   const [restartingApp, setRestartingApp] = useState(false);
   const [showClearCacheConfirm, setShowClearCacheConfirm] = useState(false);
-  const [appVersion, setAppVersion] = useState('1.2.11');
+  const [appVersion, setAppVersion] = useState('1.2.12');
   const [gitHash, setGitHash] = useState('');
   const authStateRef = useRef('idle');
   const showProxyModalRef = useRef(false);
@@ -863,7 +865,10 @@ export default function App() {
             aria-label="Светлая тема" aria-checked={theme === 'light'}
             title={theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'}
             disabled={!themeReady || savingTheme || showRestartModal} onClick={toggleTheme}>
-            <span className="theme-toggle-thumb" aria-hidden="true" />
+            <span className="theme-toggle-thumb" aria-hidden="true">
+              <Moon className="theme-toggle-icon theme-toggle-moon" size={14} strokeWidth={2.2} />
+              <Sun className="theme-toggle-icon theme-toggle-sun" size={14} strokeWidth={2.2} />
+            </span>
           </button>
         </div>
 
